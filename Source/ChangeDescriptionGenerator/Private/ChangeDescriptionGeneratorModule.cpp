@@ -1,0 +1,174 @@
+#include "ChangeDescriptionGeneratorModule.h"
+
+#include "BrowserTaskScanner.h"
+#include "ChangelistOperations.h"
+#include "ChangelistSubmitCheck.h"
+#include "ChangelistSuggestions.h"
+#include "ChangelistWatcher.h"
+#include "JiraTaskSource.h"
+#include "Misc/App.h"
+#include "Modules/ModuleManager.h"
+#include "Styling/AppStyle.h"
+#include "ToolMenus.h"
+
+#define LOCTEXT_NAMESPACE "ChangeDescriptionGenerator"
+
+FChangeDescriptionGeneratorModule::FChangeDescriptionGeneratorModule() = default;
+FChangeDescriptionGeneratorModule::~FChangeDescriptionGeneratorModule() = default;
+
+FChangeDescriptionGeneratorModule& FChangeDescriptionGeneratorModule::Get()
+{
+	return FModuleManager::LoadModuleChecked<FChangeDescriptionGeneratorModule>("ChangeDescriptionGenerator");
+}
+
+bool FChangeDescriptionGeneratorModule::IsAvailable()
+{
+	return FModuleManager::Get().IsModuleLoaded("ChangeDescriptionGenerator");
+}
+
+void FChangeDescriptionGeneratorModule::StartupModule()
+{
+	Suggestions = MakeUnique<FChangelistSuggestions>();
+	BrowserScanner = MakeShared<FBrowserTaskScanner>();
+	JiraSource = MakeShared<FJiraTaskSource>();
+
+	// No prompts in commandlets, automation or build machines.
+	if (!IsRunningCommandlet() && !FApp::IsUnattended())
+	{
+		Watcher = MakeShared<FChangelistWatcher>();
+		Watcher->Initialize();
+	}
+
+	// Does nothing unless the project turns the description checks on.
+	SubmitCheck = MakeShared<FChangelistSubmitCheck>();
+	SubmitCheck->Initialize();
+
+	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FChangeDescriptionGeneratorModule::RegisterMenus));
+}
+
+void FChangeDescriptionGeneratorModule::ShutdownModule()
+{
+	UToolMenus::UnRegisterStartupCallback(this);
+	UToolMenus::UnregisterOwner(this);
+
+	if (SubmitCheck)
+	{
+		SubmitCheck->Shutdown();
+		SubmitCheck.Reset();
+	}
+	if (Watcher)
+	{
+		Watcher->Shutdown();
+		Watcher.Reset();
+	}
+	JiraSource.Reset();
+	BrowserScanner.Reset();
+	Suggestions.Reset();
+}
+
+void FChangeDescriptionGeneratorModule::OpenNewChangelistWindow()
+{
+	if (Watcher)
+	{
+		Watcher->OpenNewChangelistWindow();
+	}
+}
+
+void FChangeDescriptionGeneratorModule::OpenSortDefaultChangelistWindow()
+{
+	if (Watcher)
+	{
+		Watcher->OpenSortDefaultChangelistWindow();
+	}
+}
+
+void FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow()
+{
+	if (Watcher)
+	{
+		Watcher->OpenEditDescriptionWindow();
+	}
+}
+
+void FChangeDescriptionGeneratorModule::RegisterMenus()
+{
+	FToolMenuOwnerScoped OwnerScoped(this);
+
+	const FCanExecuteAction CanExecute = FCanExecuteAction::CreateLambda([]() { return ChangeDescriptionGenerator::IsChangelistProviderReady(); });
+	const FSlateIcon Icon(FAppStyle::GetAppStyleSetName(), "SourceControl.ChangelistsTab");
+
+	auto AddEntries = [this, CanExecute, Icon](FToolMenuSection& Section)
+	{
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorNew",
+			LOCTEXT("NewChangelist", "New Changelist..."),
+			LOCTEXT("NewChangelistTooltip", "Write a new changelist with the smart description buttons, and move files from the default changelist into it."),
+			Icon,
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenNewChangelistWindow), CanExecute));
+
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorSort",
+			LOCTEXT("SortDefault", "Sort Default Changelist..."),
+			LOCTEXT("SortDefaultTooltip", "Move the files of the default changelist to an existing or a new changelist."),
+			Icon,
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenSortDefaultChangelistWindow), CanExecute));
+
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorEdit",
+			LOCTEXT("EditDescription", "Edit Changelist Description..."),
+			LOCTEXT("EditDescriptionTooltip", "Rewrite the description of a pending changelist with the smart description buttons."),
+			Icon,
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute));
+
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorStopAutoSort",
+			TAttribute<FText>::CreateLambda([this]()
+			{
+				return FText::Format(LOCTEXT("StopAutoSort", "Stop Auto-Sorting to {0}"),
+					FText::FromString(Watcher ? Watcher->GetAutoSortTargetName() : FString()));
+			}),
+			LOCTEXT("StopAutoSortTooltip", "Ask again where new files go, instead of moving them to the auto-sort changelist."),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([this]() { if (Watcher) { Watcher->StopAutoSorting(); } }),
+				FCanExecuteAction(),
+				FIsActionChecked(),
+				FIsActionButtonVisible::CreateLambda([this]() { return Watcher && Watcher->HasAutoSortTarget(); })));
+	};
+
+	if (UToolMenu* ToolsMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.MainMenu.Tools"))
+	{
+		FToolMenuSection& Section = ToolsMenu->FindOrAddSection("ChangeDescriptionGenerator", LOCTEXT("ToolsSection", "Change Description Generator"));
+		AddEntries(Section);
+	}
+
+	// Right-click menu of the View Changelists window. It doesn't say which changelist was clicked, so the window
+	// opens with a changelist picker.
+	if (UToolMenu* ChangelistMenu = UToolMenus::Get()->ExtendMenu("SourceControl.ChangelistContextMenu"))
+	{
+		FToolMenuSection& Section = ChangelistMenu->FindOrAddSection("ChangeDescriptionGenerator", LOCTEXT("ChangelistMenuSection", "Change Description Generator"));
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorEditFromChangelists",
+			LOCTEXT("EditDescriptionContext", "Edit Description with Smart Buttons..."),
+			LOCTEXT("EditDescriptionContextTooltip", "Rewrite the description of a pending changelist with Change Description Generator's smart buttons."),
+			Icon,
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute));
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorNewFromChangelists",
+			LOCTEXT("NewChangelistContext", "New Changelist with Smart Buttons..."),
+			LOCTEXT("NewChangelistContextTooltip", "Write a new changelist with Change Description Generator's smart buttons."),
+			Icon,
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenNewChangelistWindow), CanExecute));
+	}
+
+	// The source control (revision control) menu in the status bar.
+	if (UToolMenu* SourceControlMenu = UToolMenus::Get()->ExtendMenu("StatusBar.ToolBar.SourceControl"))
+	{
+		FToolMenuSection& Section = SourceControlMenu->FindOrAddSection("ChangeDescriptionGenerator", LOCTEXT("StatusBarSection", "Change Description Generator"));
+		AddEntries(Section);
+	}
+}
+
+#undef LOCTEXT_NAMESPACE
+
+IMPLEMENT_MODULE(FChangeDescriptionGeneratorModule, ChangeDescriptionGenerator)

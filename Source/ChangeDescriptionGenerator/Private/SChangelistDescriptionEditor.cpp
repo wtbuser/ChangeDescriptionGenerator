@@ -1,0 +1,384 @@
+#include "SChangelistDescriptionEditor.h"
+
+#include "BrowserTaskScanner.h"
+#include "ChangeDescriptionGeneratorModule.h"
+#include "ChangeDescriptionGeneratorSettings.h"
+#include "ChangelistRules.h"
+#include "ChangelistSuggestions.h"
+#include "JiraTaskSource.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Styling/AppStyle.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SComboButton.h"
+#include "Widgets/Input/SMultiLineEditableTextBox.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SWrapBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
+
+#define LOCTEXT_NAMESPACE "ChangeDescriptionGenerator"
+
+void SChangelistDescriptionEditor::Construct(const FArguments& InArgs)
+{
+	OnGetFiles = InArgs._OnGetFiles;
+	OnTextChanged = InArgs._OnTextChanged;
+
+	ChildSlot
+	[
+		SNew(SVerticalBox)
+
+		+ SVerticalBox::Slot()
+		.FillHeight(1.f)
+		[
+			SNew(SBox)
+			.MinDesiredHeight(110.f)
+			[
+				SAssignNew(TextBox, SMultiLineEditableTextBox)
+				.Text(FText::FromString(InArgs._InitialText))
+				.HintText(LOCTEXT("DescriptionHint", "Describe the change. The buttons below insert files, levels, tasks, departments..."))
+				.AutoWrapText(true)
+				.OnTextChanged_Lambda([this](const FText& NewText)
+				{
+					Warnings = ChangeDescriptionGenerator::CheckDescription(NewText.ToString());
+					OnTextChanged.ExecuteIfBound();
+				})
+			]
+		]
+
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(0.f, 2.f, 0.f, 0.f)
+		[
+			SNew(STextBlock)
+			.Text_Lambda([this]() { return FText::Join(FText::FromString(TEXT("  ")), Warnings); })
+			.ColorAndOpacity(FLinearColor(1.f, 0.72f, 0.2f))
+			.AutoWrapText(true)
+			.Visibility_Lambda([this]() { return Warnings.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+			.ToolTipText(LOCTEXT("WarningsTooltip", "Description checks from Project Settings > Plugins > Change Description Generator. They are only warnings."))
+		]
+
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(0.f, 4.f, 0.f, 0.f)
+		[
+			SAssignNew(Buttons, SWrapBox)
+			.UseAllottedSize(true)
+		]
+	];
+
+	Warnings = ChangeDescriptionGenerator::CheckDescription(InArgs._InitialText);
+
+	FChangeDescriptionGeneratorModule& Module = FChangeDescriptionGeneratorModule::Get();
+	FChangelistSuggestions* Suggestions = &Module.GetSuggestions();
+	TSharedRef<FBrowserTaskScanner> Scanner = Module.GetBrowserScanner();
+
+	// Warm up the browser scan so the results are ready when the button is clicked (only once the user allowed it).
+	Scanner->RequestScan();
+
+	AddButton(LOCTEXT("ThisChange", "This Change"),
+		LOCTEXT("ThisChangeTooltip", "A summary of the files in this changelist, the file list, or any one of the files."),
+		"Icons.Edit",
+		LOCTEXT("ThisChangeEmpty", "No files selected"),
+		[this]() { return FChangelistSuggestions::GetFileSuggestions(OnGetFiles.IsBound() ? OnGetFiles.Execute() : TArray<FChangelistFile>()); });
+
+	TSharedRef<FJiraTaskSource> Jira = Module.GetJiraSource();
+	if (FJiraTaskSource::IsConfigured())
+	{
+		Jira->RequestRefresh();
+	}
+
+	TWeakPtr<FBrowserTaskScanner> WeakScanner = Scanner;
+	TWeakPtr<FJiraTaskSource> WeakJira = Jira;
+	AddButton(LOCTEXT("Tasks", "Tasks & Bugs"),
+		LOCTEXT("TasksTooltip", "Your Jira issues, and the tasks and bugs open in your browser tabs or visited recently (Jira, Azure DevOps, GitHub, ShotGrid... see the tracker patterns in Project Settings)."),
+		"Icons.Search",
+		LOCTEXT("TasksEmpty", "No task or bug found"),
+		[WeakScanner, WeakJira]()
+		{
+			TArray<FChangelistSuggestion> Result;
+			if (TSharedPtr<FJiraTaskSource> PinnedJira = WeakJira.Pin())
+			{
+				Result.Append(PinnedJira->GetSuggestions());
+			}
+			if (TSharedPtr<FBrowserTaskScanner> PinnedScanner = WeakScanner.Pin())
+			{
+				Result.Append(PinnedScanner->GetSuggestions());
+			}
+			return Result;
+		},
+		[WeakScanner, WeakJira]()
+		{
+			if (TSharedPtr<FJiraTaskSource> PinnedJira = WeakJira.Pin())
+			{
+				if (FJiraTaskSource::IsConfigured())
+				{
+					PinnedJira->RequestRefresh();
+				}
+			}
+			if (TSharedPtr<FBrowserTaskScanner> PinnedScanner = WeakScanner.Pin())
+			{
+				PinnedScanner->RequestScan();
+			}
+		},
+		[WeakScanner, WeakJira](FMenuBuilder& MenuBuilder)
+		{
+			const FUIAction Disabled(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; }));
+
+			TSharedPtr<FJiraTaskSource> PinnedJira = WeakJira.Pin();
+			if (PinnedJira && FJiraTaskSource::IsConfigured())
+			{
+				MenuBuilder.BeginSection(NAME_None, LOCTEXT("JiraSection", "Jira"));
+				MenuBuilder.AddMenuEntry(
+					PinnedJira->IsLoading() ? LOCTEXT("JiraLoading", "Asking Jira... open this menu again in a moment") : FText::FromString(PinnedJira->GetStatus()),
+					FText::FromString(PinnedJira->GetStatus()), FSlateIcon(), Disabled);
+				MenuBuilder.AddMenuEntry(LOCTEXT("JiraRefresh", "Refresh Jira"),
+					LOCTEXT("JiraRefreshTooltip", "Run the Jira query again."),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Refresh"),
+					FUIAction(
+						FExecuteAction::CreateLambda([WeakJira]() { if (TSharedPtr<FJiraTaskSource> P = WeakJira.Pin()) { P->RequestRefresh(0.0); } }),
+						FCanExecuteAction::CreateLambda([WeakJira]() { TSharedPtr<FJiraTaskSource> P = WeakJira.Pin(); return P && !P->IsLoading(); })));
+				MenuBuilder.EndSection();
+			}
+
+			TSharedPtr<FBrowserTaskScanner> PinnedScanner = WeakScanner.Pin();
+			if (!PinnedScanner)
+			{
+				return;
+			}
+
+			auto SetBrowserAccess = [WeakScanner](EChangeDescriptionGeneratorBrowserAccess Access)
+			{
+				UChangeDescriptionGeneratorSettings* Settings = GetMutableDefault<UChangeDescriptionGeneratorSettings>();
+				Settings->BrowserAccess = Access;
+				Settings->SaveConfig();
+				if (TSharedPtr<FBrowserTaskScanner> P = WeakScanner.Pin())
+				{
+					P->RequestScan(0.0);
+				}
+			};
+
+			MenuBuilder.BeginSection(NAME_None, LOCTEXT("BrowserSection", "Browsers"));
+			switch (GetDefault<UChangeDescriptionGeneratorSettings>()->BrowserAccess)
+			{
+			case EChangeDescriptionGeneratorBrowserAccess::Ask:
+				MenuBuilder.AddMenuEntry(
+					LOCTEXT("BrowserAsk", "Also look for tasks in your browser tabs and history?"),
+					LOCTEXT("BrowserAskTooltip", "Reads the open tabs and the last days of history of Chrome, Edge, Brave, Vivaldi, Opera, Chromium and Firefox on this machine. Only links matching a tracker pattern (Jira, GitHub issues...) are kept, and nothing leaves this machine. You can change this later in Editor Preferences > Plugins > Change Description Generator > Browser Access."),
+					FSlateIcon(), Disabled);
+				MenuBuilder.AddMenuEntry(LOCTEXT("BrowserAllow", "Allow"),
+					LOCTEXT("BrowserAllowTooltip", "Read the browser tabs and history, now and next time."),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([SetBrowserAccess]() { SetBrowserAccess(EChangeDescriptionGeneratorBrowserAccess::Allowed); })));
+				MenuBuilder.AddMenuEntry(LOCTEXT("BrowserDeny", "Don't Allow"),
+					LOCTEXT("BrowserDenyTooltip", "Never read the browsers, and don't ask again."),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([SetBrowserAccess]() { SetBrowserAccess(EChangeDescriptionGeneratorBrowserAccess::Off); })));
+				break;
+
+			case EChangeDescriptionGeneratorBrowserAccess::Allowed:
+				MenuBuilder.AddMenuEntry(
+					PinnedScanner->IsScanning() ? LOCTEXT("Scanning", "Scanning browsers... open this menu again in a moment") : FText::FromString(PinnedScanner->GetStatus()),
+					FText::FromString(PinnedScanner->GetStatus()), FSlateIcon(), Disabled);
+				MenuBuilder.AddMenuEntry(LOCTEXT("Rescan", "Scan Again"),
+					LOCTEXT("RescanTooltip", "Read the browser tabs and history again."),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Refresh"),
+					FUIAction(
+						FExecuteAction::CreateLambda([WeakScanner]() { if (TSharedPtr<FBrowserTaskScanner> P = WeakScanner.Pin()) { P->RequestScan(0.0); } }),
+						FCanExecuteAction::CreateLambda([WeakScanner]() { TSharedPtr<FBrowserTaskScanner> P = WeakScanner.Pin(); return P && !P->IsScanning(); })));
+				break;
+
+			default:
+				MenuBuilder.AddMenuEntry(LOCTEXT("BrowserOff", "Reading browsers is off"), FText::GetEmpty(), FSlateIcon(), Disabled);
+				MenuBuilder.AddMenuEntry(LOCTEXT("BrowserTurnOn", "Turn On"),
+					LOCTEXT("BrowserTurnOnTooltip", "Read the open tabs and recent history of the browsers on this machine. Only links matching a tracker pattern are kept, and nothing leaves this machine."),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([SetBrowserAccess]() { SetBrowserAccess(EChangeDescriptionGeneratorBrowserAccess::Allowed); })));
+				break;
+			}
+			MenuBuilder.EndSection();
+		});
+
+	AddButton(LOCTEXT("RecentFiles", "Recent Files"),
+		LOCTEXT("RecentFilesTooltip", "Assets you saved recently."),
+		"Icons.Save",
+		LOCTEXT("RecentFilesEmpty", "Nothing saved yet"),
+		[Suggestions]() { return Suggestions->GetRecentFiles(); });
+
+	AddButton(LOCTEXT("RecentAssets", "Recent Assets"),
+		LOCTEXT("RecentAssetsTooltip", "Assets you opened recently in an asset editor."),
+		"Icons.FolderOpen",
+		LOCTEXT("RecentAssetsEmpty", "No asset opened yet"),
+		[Suggestions]() { return Suggestions->GetRecentAssets(); });
+
+	AddButton(LOCTEXT("RecentLevels", "Recent Levels"),
+		LOCTEXT("RecentLevelsTooltip", "The levels open now, and the levels you opened or saved recently."),
+		"ClassIcon.World",
+		LOCTEXT("RecentLevelsEmpty", "No level opened yet"),
+		[Suggestions]() { return Suggestions->GetRecentLevels(); });
+
+	AddButton(LOCTEXT("ShippingLevels", "Shipping Levels"),
+		LOCTEXT("ShippingLevelsTooltip", "The levels listed in Project Settings > Change Description Generator, and the maps the project packages."),
+		"Icons.Star",
+		LOCTEXT("ShippingLevelsEmpty", "No shipping level set (Project Settings > Plugins > Change Description Generator)"),
+		[Suggestions]() { return Suggestions->GetShippingLevels(); });
+
+	TArray<FChangeDescriptionGeneratorCategory> Categories = GetDefault<UChangeDescriptionGeneratorProjectSettings>()->Categories;
+	Categories.Append(GetDefault<UChangeDescriptionGeneratorSettings>()->PersonalCategories);
+	for (const FChangeDescriptionGeneratorCategory& Category : Categories)
+	{
+		if (!Category.bEnabled || Category.Name.IsEmpty())
+		{
+			continue;
+		}
+		AddButton(FText::FromString(Category.Name),
+			FText::Format(LOCTEXT("CategoryTooltip", "Insert a {0} entry. Edit the list in Project Settings (or Editor Preferences) > Plugins > Change Description Generator."), FText::FromString(Category.Name)),
+			"Icons.Filter",
+			LOCTEXT("CategoryEmpty", "The list is empty"),
+			[Category]() { return FChangelistSuggestions::GetCategorySuggestions(Category); });
+	}
+
+	AddButton(LOCTEXT("RecentDescriptions", "Recent Descriptions"),
+		LOCTEXT("RecentDescriptionsTooltip", "Descriptions of the changelists you created recently. Shift+click inserts the first line only."),
+		"Icons.Clipboard",
+		LOCTEXT("RecentDescriptionsEmpty", "No changelist created yet"),
+		[Suggestions]() { return Suggestions->GetRecentDescriptions(); });
+}
+
+void SChangelistDescriptionEditor::AddButton(const FText& Label, const FText& Tooltip, FName Icon, const FText& EmptyText, FGetSuggestions GetSuggestions,
+	TFunction<void()> OnOpening, FAddEntries AddExtraEntries)
+{
+	const int32 Index = ButtonInfos.Num();
+	FButton& Button = ButtonInfos.AddDefaulted_GetRef();
+	Button.GetSuggestions = MoveTemp(GetSuggestions);
+	Button.OnOpening = MoveTemp(OnOpening);
+	Button.AddExtraEntries = MoveTemp(AddExtraEntries);
+	Button.EmptyText = EmptyText;
+
+	Buttons->AddSlot()
+	.Padding(2.f)
+	[
+		SNew(SComboButton)
+		.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
+		.ToolTipText(Tooltip)
+		.HasDownArrow(true)
+		.OnGetMenuContent(FOnGetContent::CreateSP(this, &SChangelistDescriptionEditor::BuildMenu, Index))
+		.ButtonContent()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(0.f, 0.f, 4.f, 0.f)
+			[
+				SNew(SImage)
+				.Image(FAppStyle::GetBrush(Icon))
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(Label)
+			]
+		]
+	];
+}
+
+TSharedRef<SWidget> SChangelistDescriptionEditor::BuildMenu(int32 ButtonIndex)
+{
+	FMenuBuilder MenuBuilder(true, nullptr);
+	MenuBuilder.SetSearchable(true);
+
+	if (!ButtonInfos.IsValidIndex(ButtonIndex))
+	{
+		return MenuBuilder.MakeWidget();
+	}
+	const FButton& Button = ButtonInfos[ButtonIndex];
+	if (Button.OnOpening)
+	{
+		Button.OnOpening();
+	}
+	if (Button.AddExtraEntries)
+	{
+		Button.AddExtraEntries(MenuBuilder);
+	}
+
+	const TArray<FChangelistSuggestion> Suggestions = Button.GetSuggestions ? Button.GetSuggestions() : TArray<FChangelistSuggestion>();
+	if (Suggestions.Num() == 0)
+	{
+		MenuBuilder.AddMenuEntry(Button.EmptyText, FText::GetEmpty(), FSlateIcon(),
+			FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })));
+		return MenuBuilder.MakeWidget();
+	}
+
+	bool bSectionOpen = false;
+	FString CurrentSection;
+	for (const FChangelistSuggestion& Suggestion : Suggestions)
+	{
+		if (!bSectionOpen || Suggestion.Section != CurrentSection)
+		{
+			if (bSectionOpen)
+			{
+				MenuBuilder.EndSection();
+			}
+			MenuBuilder.BeginSection(NAME_None, FText::FromString(Suggestion.Section));
+			bSectionOpen = true;
+			CurrentSection = Suggestion.Section;
+		}
+
+		FString Tooltip = Suggestion.Tooltip;
+		if (!Suggestion.AltInsertText.IsEmpty() && Suggestion.AltInsertText != Suggestion.InsertText)
+		{
+			Tooltip += FString::Printf(TEXT("\n\nClick: insert \"%s\"\nShift+click: insert \"%s\""),
+				*Suggestion.InsertText.TrimStartAndEnd(), *Suggestion.AltInsertText.TrimStartAndEnd());
+		}
+
+		MenuBuilder.AddMenuEntry(
+			FText::FromString(Suggestion.Label),
+			FText::FromString(Tooltip),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateSP(this, &SChangelistDescriptionEditor::InsertSuggestion, Suggestion)));
+	}
+	if (bSectionOpen)
+	{
+		MenuBuilder.EndSection();
+	}
+	return MenuBuilder.MakeWidget();
+}
+
+void SChangelistDescriptionEditor::InsertSuggestion(FChangelistSuggestion Suggestion)
+{
+	const bool bLongForm = FSlateApplication::Get().GetModifierKeys().IsShiftDown() && !Suggestion.AltInsertText.IsEmpty();
+	const FString& Text = bLongForm ? Suggestion.AltInsertText : Suggestion.InsertText;
+	if (TextBox.IsValid() && !Text.IsEmpty())
+	{
+		TextBox->InsertTextAtCursor(FText::FromString(Text));
+		FocusTextBox();
+	}
+}
+
+void SChangelistDescriptionEditor::SetDescription(const FString& Description)
+{
+	if (TextBox.IsValid())
+	{
+		TextBox->SetText(FText::FromString(Description));
+	}
+	Warnings = ChangeDescriptionGenerator::CheckDescription(Description);
+}
+
+FString SChangelistDescriptionEditor::GetDescription() const
+{
+	return TextBox.IsValid() ? TextBox->GetText().ToString() : FString();
+}
+
+void SChangelistDescriptionEditor::FocusTextBox()
+{
+	if (TextBox.IsValid())
+	{
+		FSlateApplication::Get().SetKeyboardFocus(TextBox, EFocusCause::SetDirectly);
+	}
+}
+
+#undef LOCTEXT_NAMESPACE

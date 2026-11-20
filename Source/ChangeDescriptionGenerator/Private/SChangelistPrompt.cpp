@@ -1,0 +1,915 @@
+#include "SChangelistPrompt.h"
+
+#include "ChangeDescriptionGeneratorModule.h"
+#include "ChangeDescriptionGeneratorSettings.h"
+#include "ChangelistOperations.h"
+#include "ChangelistSuggestions.h"
+#include "SChangelistDescriptionEditor.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Docking/TabManager.h"
+#include "Styling/AppStyle.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SHyperlink.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/SWindow.h"
+#include "Widgets/Text/STextBlock.h"
+#include "Widgets/Views/SExpanderArrow.h"
+#include "Widgets/Views/STableRow.h"
+
+#define LOCTEXT_NAMESPACE "ChangeDescriptionGenerator"
+
+namespace ChangelistPromptPrivate
+{
+	/** Level groups with more files than this start collapsed. */
+	static constexpr int32 MaxExpandedGroupSize = 10;
+}
+
+void SChangelistPrompt::Construct(const FArguments& InArgs)
+{
+	Mode = InArgs._Mode;
+	OnFinished = InArgs._OnFinished;
+	PreferredName = InArgs._PreferredChangelist;
+	PreferredReason = InArgs._PreferredReason;
+
+	for (const FChangelistFile& File : InArgs._Files)
+	{
+		TSharedRef<FFileItem> Item = MakeShared<FFileItem>();
+		Item->File = File;
+		Item->bChecked = InArgs._FilesChecked;
+		FileItems.Add(Item);
+	}
+
+	SetChangelists(InArgs._Changelists);
+	Target = Mode == EChangelistPromptMode::EditDescription ? ETarget::Existing : ETarget::New;
+	if (Mode != EChangelistPromptMode::NewChangelist && !PreferredName.IsEmpty())
+	{
+		for (const FChangelistPtr& Option : ChangelistOptions)
+		{
+			if (Option->Name == PreferredName)
+			{
+				SelectedChangelist = Option;
+				Target = ETarget::Existing;
+				break;
+			}
+		}
+	}
+
+	const bool bSorting = Mode == EChangelistPromptMode::SortFiles;
+	const bool bEditing = Mode == EChangelistPromptMode::EditDescription;
+
+	FString InitialDescription = InArgs._InitialDescription;
+	if (bEditing)
+	{
+		InitialDescription = SelectedChangelist.IsValid() ? SelectedChangelist->Description : FString();
+		LoadedChangelistName = SelectedChangelist.IsValid() ? SelectedChangelist->Name : FString();
+	}
+	else if (InitialDescription.IsEmpty())
+	{
+		InitialDescription = GetDefault<UChangeDescriptionGeneratorProjectSettings>()->DescriptionTemplate;
+	}
+
+	TSharedRef<SVerticalBox> Content = SNew(SVerticalBox);
+
+	// Header.
+	Content->AddSlot()
+	.AutoHeight()
+	.Padding(0.f, 0.f, 0.f, 8.f)
+	[
+		SNew(STextBlock)
+		.Text(this, &SChangelistPrompt::GetHeaderText)
+		.Font(FCoreStyle::GetDefaultFontStyle("Bold", 11))
+		.AutoWrapText(true)
+	];
+
+	// Files.
+	if (!bEditing)
+	{
+		Content->AddSlot()
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			.Visibility_Lambda([this]() { return FileItems.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.f)
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(bSorting
+					? LOCTEXT("FilesLabel", "Files:")
+					: LOCTEXT("FilesLabelNew", "Files in the default changelist (check the ones to move into the new changelist):"))
+				.AutoWrapText(true)
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.Padding(8.f, 0.f, 0.f, 0.f)
+			[
+				SNew(SHyperlink)
+				.Text(LOCTEXT("CheckAll", "All"))
+				.OnNavigate(this, &SChangelistPrompt::SetAllChecked, true)
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.Padding(8.f, 0.f, 0.f, 0.f)
+			[
+				SNew(SHyperlink)
+				.Text(LOCTEXT("CheckNone", "None"))
+				.OnNavigate(this, &SChangelistPrompt::SetAllChecked, false)
+			]
+		];
+
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 4.f, 0.f, 8.f)
+		[
+			SNew(SBox)
+			.MaxDesiredHeight(190.f)
+			.Visibility_Lambda([this]() { return FileItems.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+			[
+				SNew(SBorder)
+				.BorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
+				.Padding(2.f)
+				[
+					SAssignNew(FileTree, STreeView<FFileItemPtr>)
+					.TreeItemsSource(&RootItems)
+					.OnGenerateRow(this, &SChangelistPrompt::GenerateFileRow)
+					.OnGetChildren(this, &SChangelistPrompt::GetFileChildren)
+					.SelectionMode(ESelectionMode::None)
+				]
+			]
+		];
+		RebuildTree();
+	}
+
+	if (bSorting)
+	{
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 0.f, 0.f, 4.f)
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("SendTo", "Send the checked files to:"))
+		];
+
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 2.f)
+		[
+			MakeTargetRadio(ETarget::Existing, LOCTEXT("ExistingChangelist", "An existing changelist"), MakeChangelistCombo())
+		];
+	}
+	else if (bEditing)
+	{
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 2.f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(0.f, 0.f, 8.f, 0.f)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("EditChangelistLabel", "Changelist:"))
+			]
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.f)
+			[
+				MakeChangelistCombo()
+			]
+		];
+	}
+
+	// Why the changelist is suggested.
+	Content->AddSlot()
+	.AutoHeight()
+	.Padding(bSorting ? 24.f : 0.f, 0.f, 0.f, 2.f)
+	[
+		SNew(STextBlock)
+		.Text(this, &SChangelistPrompt::GetSuggestionText)
+		.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+		.Visibility_Lambda([this]() { return GetSuggestionText().IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
+	];
+
+	if (bSorting)
+	{
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 2.f)
+		[
+			MakeTargetRadio(ETarget::New, LOCTEXT("NewChangelistRadio", "A new changelist:"), SNullWidget::NullWidget)
+		];
+	}
+
+	// The description, with the smart buttons.
+	Content->AddSlot()
+	.FillHeight(1.f)
+	.Padding(bSorting ? 24.f : 0.f, 4.f, 0.f, 4.f)
+	[
+		SAssignNew(DescriptionEditor, SChangelistDescriptionEditor)
+		.InitialText(InitialDescription)
+		.OnGetFiles_Lambda([this]()
+		{
+			if (Mode == EChangelistPromptMode::EditDescription)
+			{
+				return SelectedChangelist.IsValid() ? SelectedChangelist->Files : TArray<FChangelistFile>();
+			}
+			// Describe the checked files; when none is checked, all of them.
+			TArray<FChangelistFile> Files = GetCheckedFiles();
+			return Files.Num() > 0 ? Files : GetAllFiles();
+		})
+		.OnTextChanged_Lambda([this]()
+		{
+			if (Mode != EChangelistPromptMode::EditDescription)
+			{
+				Target = ETarget::New;
+			}
+		})
+	];
+
+	if (bSorting)
+	{
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 2.f)
+		[
+			MakeTargetRadio(ETarget::Leave, LOCTEXT("LeaveRadio", "Leave them in the default changelist"), SNullWidget::NullWidget)
+		];
+
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 8.f, 0.f, 0.f)
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([this]() { return bSticky ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([this](ECheckBoxState State) { bSticky = State == ECheckBoxState::Checked; })
+			.IsEnabled_Lambda([this]() { return Target != ETarget::Leave; })
+			.ToolTipText(LOCTEXT("StickyTooltip", "Until the editor closes (or you pick Tools > Change Description Generator > Stop Auto-Sorting), files that land in the default changelist are moved to this changelist without asking."))
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("Sticky", "Send new files to this changelist without asking, for the rest of the session"))
+			]
+		];
+	}
+
+	// Error.
+	Content->AddSlot()
+	.AutoHeight()
+	.Padding(0.f, 6.f, 0.f, 0.f)
+	[
+		SNew(STextBlock)
+		.Text_Lambda([this]() { return ErrorText; })
+		.ColorAndOpacity(FLinearColor(0.95f, 0.35f, 0.30f))
+		.AutoWrapText(true)
+		.Visibility_Lambda([this]() { return ErrorText.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
+	];
+
+	// Buttons.
+	Content->AddSlot()
+	.AutoHeight()
+	.Padding(0.f, 10.f, 0.f, 0.f)
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.FillWidth(1.f)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			.Text(LOCTEXT("CtrlEnter", "Ctrl+Enter to confirm. Shift+click a suggestion for its long form."))
+			.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.Padding(4.f, 0.f)
+		[
+			SNew(SButton)
+			.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("PrimaryButton"))
+			.Text(this, &SChangelistPrompt::GetConfirmText)
+			.IsEnabled(this, &SChangelistPrompt::CanConfirm)
+			.OnClicked(this, &SChangelistPrompt::OnConfirm)
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.Padding(4.f, 0.f, 0.f, 0.f)
+		[
+			SNew(SButton)
+			.Text(bSorting ? LOCTEXT("LeaveButton", "Leave in Default") : LOCTEXT("CancelButton", "Cancel"))
+			.OnClicked(this, &SChangelistPrompt::OnLeave)
+		]
+	];
+
+	ChildSlot
+	[
+		SNew(SBorder)
+		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+		.Padding(12.f)
+		[
+			Content
+		]
+	];
+}
+
+TSharedRef<SChangelistPrompt> SChangelistPrompt::OpenWindow(const FArguments& InArgs)
+{
+	TSharedRef<SChangelistPrompt> Prompt = SArgumentNew(InArgs, SChangelistPrompt);
+
+	FText Title;
+	float Height = 560.f;
+	switch (InArgs._Mode)
+	{
+	case EChangelistPromptMode::SortFiles:
+		Title = LOCTEXT("SortTitle", "Which changelist?");
+		Height = 700.f;
+		break;
+	case EChangelistPromptMode::EditDescription:
+		Title = LOCTEXT("EditTitle", "Edit Changelist Description");
+		Height = 480.f;
+		break;
+	default:
+		Title = LOCTEXT("NewTitle", "New Changelist");
+		break;
+	}
+
+	TSharedRef<SWindow> NewWindow = SNew(SWindow)
+		.Title(Title)
+		.ClientSize(FVector2D(720.f, Height))
+		.SupportsMinimize(false)
+		.SupportsMaximize(false)
+		.SizingRule(ESizingRule::UserSized)
+		[
+			Prompt
+		];
+	Prompt->Window = NewWindow;
+
+	TWeakPtr<SChangelistPrompt> WeakPrompt = Prompt;
+	NewWindow->SetOnWindowClosed(FOnWindowClosed::CreateLambda([WeakPrompt](const TSharedRef<SWindow>&)
+	{
+		// Closed with the title bar button: same as "Leave in Default" / "Cancel".
+		if (TSharedPtr<SChangelistPrompt> Pinned = WeakPrompt.Pin())
+		{
+			if (!Pinned->bFinished)
+			{
+				Pinned->Finish(FChangelistPromptResult(), false);
+			}
+		}
+	}));
+
+	const TSharedPtr<SWindow> RootWindow = FGlobalTabmanager::Get()->GetRootWindow();
+	if (RootWindow.IsValid())
+	{
+		FSlateApplication::Get().AddWindowAsNativeChild(NewWindow, RootWindow.ToSharedRef());
+	}
+	else
+	{
+		FSlateApplication::Get().AddWindow(NewWindow);
+	}
+
+	if (InArgs._Mode != EChangelistPromptMode::SortFiles && Prompt->DescriptionEditor.IsValid())
+	{
+		Prompt->DescriptionEditor->FocusTextBox();
+	}
+	return Prompt;
+}
+
+void SChangelistPrompt::AddFiles(const TArray<FChangelistFile>& Files, bool bChecked)
+{
+	if (Mode == EChangelistPromptMode::EditDescription)
+	{
+		return;
+	}
+	for (const FChangelistFile& File : Files)
+	{
+		const bool bExists = FileItems.ContainsByPredicate([&File](const FFileItemPtr& Item) { return Item->File.Filename == File.Filename; });
+		if (!bExists)
+		{
+			TSharedRef<FFileItem> Item = MakeShared<FFileItem>();
+			Item->File = File;
+			Item->bChecked = bChecked;
+			FileItems.Add(Item);
+		}
+	}
+	RebuildTree();
+}
+
+void SChangelistPrompt::RebuildTree()
+{
+	// Group by level when a level has two or more files (the level and its actors, or several actors).
+	TMap<FString, int32> LevelCounts;
+	for (const FFileItemPtr& Item : FileItems)
+	{
+		if (!Item->File.LevelPackageName.IsEmpty())
+		{
+			++LevelCounts.FindOrAdd(Item->File.LevelPackageName);
+		}
+	}
+
+	RootItems.Reset();
+	for (TPair<FString, FFileItemPtr>& Pair : GroupItems)
+	{
+		Pair.Value->Children.Reset();
+	}
+
+	TArray<FFileItemPtr> NewGroups;
+	TSet<FString> UsedGroups;
+	for (const FFileItemPtr& Item : FileItems)
+	{
+		const FString& Level = Item->File.LevelPackageName;
+		Item->bInGroup = !Level.IsEmpty() && LevelCounts.FindRef(Level) >= 2;
+		if (!Item->bInGroup)
+		{
+			RootItems.Add(Item);
+			continue;
+		}
+
+		FFileItemPtr& Group = GroupItems.FindOrAdd(Level);
+		if (!Group.IsValid())
+		{
+			Group = MakeShared<FFileItem>();
+			Group->bIsGroup = true;
+			Group->File.LevelPackageName = Level;
+			Group->GroupLabel = Item->File.GetLevelName();
+			NewGroups.Add(Group);
+		}
+		if (!UsedGroups.Contains(Level))
+		{
+			UsedGroups.Add(Level);
+			RootItems.Add(Group);
+		}
+		Group->Children.Add(Item);
+	}
+
+	for (const FString& Level : UsedGroups)
+	{
+		// The level file itself first, then its actors by name.
+		GroupItems[Level]->Children.StableSort([](const FFileItemPtr& A, const FFileItemPtr& B)
+		{
+			if (A->File.bIsExternalActor != B->File.bIsExternalActor)
+			{
+				return !A->File.bIsExternalActor;
+			}
+			return A->File.ShortName < B->File.ShortName;
+		});
+	}
+
+	if (FileTree.IsValid())
+	{
+		for (const FFileItemPtr& Group : NewGroups)
+		{
+			FileTree->SetItemExpansion(Group, Group->Children.Num() <= ChangelistPromptPrivate::MaxExpandedGroupSize);
+		}
+		FileTree->RequestTreeRefresh();
+	}
+}
+
+void SChangelistPrompt::GetFileChildren(FFileItemPtr Item, TArray<FFileItemPtr>& OutChildren)
+{
+	if (Item.IsValid())
+	{
+		OutChildren = Item->Children;
+	}
+}
+
+void SChangelistPrompt::SetChangelists(const TArray<FPendingChangelistInfo>& Changelists)
+{
+	const FString SelectedName = SelectedChangelist.IsValid() ? SelectedChangelist->Name : FString();
+
+	ChangelistOptions.Reset();
+	SelectedChangelist.Reset();
+	for (const FPendingChangelistInfo& Info : Changelists)
+	{
+		if (!Info.bIsDefault)
+		{
+			ChangelistOptions.Add(MakeShared<FPendingChangelistInfo>(Info));
+		}
+	}
+	for (const FChangelistPtr& Option : ChangelistOptions)
+	{
+		if (Option->Name == SelectedName)
+		{
+			SelectedChangelist = Option;
+		}
+	}
+	if (!SelectedChangelist.IsValid() && ChangelistOptions.Num() > 0)
+	{
+		SelectedChangelist = ChangelistOptions[0];
+	}
+
+	if (ChangelistCombo.IsValid())
+	{
+		ChangelistCombo->RefreshOptions();
+		ChangelistCombo->SetSelectedItem(SelectedChangelist);
+	}
+	if (Target == ETarget::Existing && !SelectedChangelist.IsValid() && Mode != EChangelistPromptMode::EditDescription)
+	{
+		Target = ETarget::New;
+	}
+}
+
+void SChangelistPrompt::Dismiss()
+{
+	if (!bFinished)
+	{
+		Finish(FChangelistPromptResult(), true);
+	}
+}
+
+FReply SChangelistPrompt::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	if (InKeyEvent.GetKey() == EKeys::Enter && InKeyEvent.IsControlDown())
+	{
+		if (CanConfirm())
+		{
+			return OnConfirm();
+		}
+		return FReply::Handled();
+	}
+	if (InKeyEvent.GetKey() == EKeys::Escape)
+	{
+		return OnLeave();
+	}
+	return SCompoundWidget::OnKeyDown(MyGeometry, InKeyEvent);
+}
+
+TSharedRef<ITableRow> SChangelistPrompt::GenerateFileRow(FFileItemPtr Item, const TSharedRef<STableViewBase>& OwnerTable)
+{
+	TSharedRef<STableRow<FFileItemPtr>> Row = SNew(STableRow<FFileItemPtr>, OwnerTable);
+
+	if (Item->bIsGroup)
+	{
+		Row->SetContent(
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(SExpanderArrow, Row)
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(2.f, 0.f)
+			[
+				SNew(SCheckBox)
+				.IsChecked_Lambda([Item]()
+				{
+					int32 Checked = 0;
+					for (const FFileItemPtr& Child : Item->Children)
+					{
+						Checked += Child->bChecked ? 1 : 0;
+					}
+					return Checked == 0 ? ECheckBoxState::Unchecked
+						: Checked == Item->Children.Num() ? ECheckBoxState::Checked
+						: ECheckBoxState::Undetermined;
+				})
+				.OnCheckStateChanged_Lambda([Item](ECheckBoxState State)
+				{
+					for (const FFileItemPtr& Child : Item->Children)
+					{
+						Child->bChecked = State == ECheckBoxState::Checked;
+					}
+				})
+			]
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.f)
+			.VAlign(VAlign_Center)
+			.Padding(4.f, 0.f)
+			[
+				SNew(STextBlock)
+				.Text_Lambda([Item]() { return FText::Format(LOCTEXT("LevelGroup", "{0}  ({1} {1}|plural(one=file,other=files))"), FText::FromString(Item->GroupLabel), FText::AsNumber(Item->Children.Num())); })
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
+				.ToolTipText(FText::Format(LOCTEXT("LevelGroupTooltip", "The level {0} and its World Partition actors (one file per actor)."), FText::FromString(Item->File.LevelPackageName)))
+			]);
+		return Row;
+	}
+
+	Row->SetContent(
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SExpanderArrow, Row)
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(2.f, 0.f)
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([Item]() { return Item->bChecked ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([Item](ECheckBoxState State) { Item->bChecked = State == ECheckBoxState::Checked; })
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(4.f, 0.f)
+		[
+			SNew(SBox)
+			.WidthOverride(46.f)
+			[
+				SNew(STextBlock)
+				.Text(ChangeDescriptionGenerator::GetKindText(Item->File.Kind))
+				.ColorAndOpacity(ChangeDescriptionGenerator::GetKindColor(Item->File.Kind))
+			]
+		]
+		+ SHorizontalBox::Slot()
+		.FillWidth(1.f)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+			// Inside a level group, the level name is already in the header.
+			.Text_Lambda([Item]() { return FText::FromString(Item->bInGroup && Item->File.bIsExternalActor ? Item->File.ShortName : Item->File.DisplayName); })
+			.ToolTipText(FText::FromString(Item->File.PackageName.IsEmpty() ? Item->File.Filename : Item->File.PackageName + TEXT("\n") + Item->File.Filename))
+		]);
+	return Row;
+}
+
+TSharedRef<SWidget> SChangelistPrompt::MakeTargetRadio(ETarget InTarget, const FText& Label, TSharedRef<SWidget> Extra)
+{
+	return SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SCheckBox)
+			.Style(&FAppStyle::Get().GetWidgetStyle<FCheckBoxStyle>("RadioButton"))
+			.IsChecked_Lambda([this, InTarget]() { return Target == InTarget ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([this, InTarget](ECheckBoxState) { Target = InTarget; })
+			.IsEnabled_Lambda([this, InTarget]() { return InTarget != ETarget::Existing || ChangelistOptions.Num() > 0; })
+			[
+				SNew(STextBlock)
+				.Text(Label)
+			]
+		]
+		+ SHorizontalBox::Slot()
+		.FillWidth(1.f)
+		.VAlign(VAlign_Center)
+		.Padding(8.f, 0.f, 0.f, 0.f)
+		[
+			Extra
+		];
+}
+
+TSharedRef<SWidget> SChangelistPrompt::MakeChangelistCombo()
+{
+	return SAssignNew(ChangelistCombo, SComboBox<FChangelistPtr>)
+		.OptionsSource(&ChangelistOptions)
+		.InitiallySelectedItem(SelectedChangelist)
+		.OnGenerateWidget(this, &SChangelistPrompt::GenerateChangelistItem)
+		.OnSelectionChanged(this, &SChangelistPrompt::HandleChangelistSelected)
+		.IsEnabled_Lambda([this]() { return ChangelistOptions.Num() > 0; })
+		[
+			SNew(STextBlock)
+			.Text(this, &SChangelistPrompt::GetSelectedChangelistText)
+		];
+}
+
+void SChangelistPrompt::HandleChangelistSelected(FChangelistPtr Item, ESelectInfo::Type SelectInfo)
+{
+	SelectedChangelist = Item;
+	if (!Item.IsValid())
+	{
+		return;
+	}
+
+	if (Mode == EChangelistPromptMode::EditDescription)
+	{
+		// Load the picked changelist's description, but don't throw away edits when the list is merely refreshed.
+		if (Item->Name != LoadedChangelistName && DescriptionEditor.IsValid())
+		{
+			LoadedChangelistName = Item->Name;
+			DescriptionEditor->SetDescription(Item->Description);
+		}
+	}
+	else if (SelectInfo != ESelectInfo::Direct)
+	{
+		Target = ETarget::Existing;
+	}
+}
+
+TSharedRef<SWidget> SChangelistPrompt::GenerateChangelistItem(FChangelistPtr Item)
+{
+	const FText Label = Item.IsValid() ? FText::FromString(Item->GetLabel()) : FText::GetEmpty();
+	FText Tooltip = FText::GetEmpty();
+	if (Item.IsValid())
+	{
+		Tooltip = FText::Format(LOCTEXT("ChangelistTooltip", "{0}\n\n{1} file(s)"), FText::FromString(Item->Description), FText::AsNumber(Item->Files.Num()));
+	}
+	return SNew(STextBlock)
+		.Text(Label)
+		.ToolTipText(Tooltip);
+}
+
+FText SChangelistPrompt::GetSelectedChangelistText() const
+{
+	if (SelectedChangelist.IsValid())
+	{
+		return FText::FromString(SelectedChangelist->GetLabel());
+	}
+	return LOCTEXT("NoChangelistsHint", "(no other pending changelist)");
+}
+
+FText SChangelistPrompt::GetSuggestionText() const
+{
+	if (Mode != EChangelistPromptMode::SortFiles || Target != ETarget::Existing || PreferredReason.IsEmpty()
+		|| !SelectedChangelist.IsValid() || SelectedChangelist->Name != PreferredName)
+	{
+		return FText::GetEmpty();
+	}
+	return FText::Format(LOCTEXT("SuggestedBecause", "Suggested: this changelist {0}."), FText::FromString(PreferredReason));
+}
+
+TArray<FChangelistFile> SChangelistPrompt::GetCheckedFiles() const
+{
+	TArray<FChangelistFile> Files;
+	for (const FFileItemPtr& Item : FileItems)
+	{
+		if (Item->bChecked)
+		{
+			Files.Add(Item->File);
+		}
+	}
+	return Files;
+}
+
+TArray<FChangelistFile> SChangelistPrompt::GetAllFiles() const
+{
+	TArray<FChangelistFile> Files;
+	for (const FFileItemPtr& Item : FileItems)
+	{
+		Files.Add(Item->File);
+	}
+	return Files;
+}
+
+FText SChangelistPrompt::GetHeaderText() const
+{
+	switch (Mode)
+	{
+	case EChangelistPromptMode::NewChangelist:
+		return LOCTEXT("NewHeader", "Create a new changelist");
+	case EChangelistPromptMode::EditDescription:
+		return LOCTEXT("EditHeader", "Edit a changelist description");
+	default:
+		return FText::Format(LOCTEXT("SortHeader", "{0} {0}|plural(one=file was,other=files were) placed in the default changelist. Which changelist {0}|plural(one=does it,other=do they) belong to?"),
+			FText::AsNumber(FileItems.Num()));
+	}
+}
+
+FText SChangelistPrompt::GetConfirmText() const
+{
+	if (Mode == EChangelistPromptMode::EditDescription)
+	{
+		return LOCTEXT("SaveDescription", "Save Description");
+	}
+	switch (Target)
+	{
+	case ETarget::Existing:
+		return SelectedChangelist.IsValid()
+			? FText::Format(LOCTEXT("MoveToExisting", "Move to {0}"), FText::FromString(SelectedChangelist->Name))
+			: LOCTEXT("Move", "Move");
+	case ETarget::Leave:
+		return LOCTEXT("Leave", "Leave in Default");
+	default:
+		return GetCheckedFiles().Num() > 0 ? LOCTEXT("CreateAndMove", "Create and Move") : LOCTEXT("Create", "Create");
+	}
+}
+
+bool SChangelistPrompt::CanConfirm() const
+{
+	const bool bHasDescription = DescriptionEditor.IsValid() && !DescriptionEditor->GetDescription().TrimStartAndEnd().IsEmpty();
+	if (Mode == EChangelistPromptMode::EditDescription)
+	{
+		return SelectedChangelist.IsValid() && bHasDescription;
+	}
+
+	const bool bSorting = Mode == EChangelistPromptMode::SortFiles;
+	switch (Target)
+	{
+	case ETarget::Existing:
+		return SelectedChangelist.IsValid() && GetCheckedFiles().Num() > 0;
+	case ETarget::Leave:
+		return bSorting;
+	default:
+		return bHasDescription && (!bSorting || GetCheckedFiles().Num() > 0);
+	}
+}
+
+FReply SChangelistPrompt::OnConfirm()
+{
+	if (Target == ETarget::Leave && Mode != EChangelistPromptMode::EditDescription)
+	{
+		return OnLeave();
+	}
+
+	ErrorText = FText::GetEmpty();
+	FChangelistPromptResult Result;
+	FText Error;
+
+	if (Mode == EChangelistPromptMode::EditDescription)
+	{
+		const FString Description = DescriptionEditor->GetDescription().TrimStartAndEnd();
+		if (!SelectedChangelist.IsValid() || Description.IsEmpty())
+		{
+			ErrorText = LOCTEXT("EditNeedsDescription", "Pick a changelist and write a description.");
+			return FReply::Handled();
+		}
+		if (!ChangeDescriptionGenerator::EditDescription(SelectedChangelist->Changelist, Description, Error))
+		{
+			ErrorText = Error;
+			return FReply::Handled();
+		}
+		FChangeDescriptionGeneratorModule::Get().GetSuggestions().AddRecentDescription(Description);
+		Result.bEdited = true;
+		Result.Target = SelectedChangelist->Changelist;
+		Result.TargetName = SelectedChangelist->Name;
+		Result.TargetDescription = Description;
+		Finish(Result, true);
+		return FReply::Handled();
+	}
+
+	TArray<FString> Filenames;
+	for (const FChangelistFile& File : GetCheckedFiles())
+	{
+		Filenames.Add(File.Filename);
+	}
+
+	if (Target == ETarget::Existing)
+	{
+		if (!SelectedChangelist.IsValid())
+		{
+			ErrorText = LOCTEXT("NoSelection", "Pick a changelist first.");
+			return FReply::Handled();
+		}
+		if (!ChangeDescriptionGenerator::MoveFiles(SelectedChangelist->Changelist, Filenames, Error))
+		{
+			ErrorText = Error;
+			return FReply::Handled();
+		}
+		Result.Target = SelectedChangelist->Changelist;
+		Result.TargetName = SelectedChangelist->Name;
+		Result.TargetDescription = SelectedChangelist->Description;
+	}
+	else
+	{
+		const FString Description = DescriptionEditor->GetDescription().TrimStartAndEnd();
+		if (Description.IsEmpty())
+		{
+			ErrorText = LOCTEXT("NoDescription", "A new changelist needs a description.");
+			return FReply::Handled();
+		}
+		const FSourceControlChangelistPtr Created = ChangeDescriptionGenerator::CreateChangelist(Description, Filenames, Error);
+		if (!Created.IsValid())
+		{
+			ErrorText = Error;
+			return FReply::Handled();
+		}
+		FChangeDescriptionGeneratorModule::Get().GetSuggestions().AddRecentDescription(Description);
+		Result.Target = Created;
+		Result.TargetName = ChangeDescriptionGenerator::GetChangelistName(Created);
+		Result.TargetDescription = Description;
+	}
+
+	Result.bMoved = true;
+	Result.bSticky = bSticky && Mode == EChangelistPromptMode::SortFiles;
+	Finish(Result, true);
+	return FReply::Handled();
+}
+
+FReply SChangelistPrompt::OnLeave()
+{
+	Finish(FChangelistPromptResult(), true);
+	return FReply::Handled();
+}
+
+void SChangelistPrompt::Finish(const FChangelistPromptResult& Result, bool bCloseWindow)
+{
+	if (bFinished)
+	{
+		return;
+	}
+	bFinished = true;
+	OnFinished.ExecuteIfBound(Result);
+
+	if (bCloseWindow)
+	{
+		if (TSharedPtr<SWindow> PinnedWindow = Window.Pin())
+		{
+			PinnedWindow->RequestDestroyWindow();
+		}
+	}
+}
+
+void SChangelistPrompt::SetAllChecked(bool bChecked)
+{
+	for (const FFileItemPtr& Item : FileItems)
+	{
+		Item->bChecked = bChecked;
+	}
+}
+
+#undef LOCTEXT_NAMESPACE

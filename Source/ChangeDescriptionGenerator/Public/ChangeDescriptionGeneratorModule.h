@@ -1,0 +1,46 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Modules/ModuleInterface.h"
+#include "Templates/UniquePtr.h"
+
+class FBrowserTaskScanner;
+class FChangelistSubmitCheck;
+class FJiraTaskSource;
+class FChangelistSuggestions;
+class FChangelistWatcher;
+
+class FChangeDescriptionGeneratorModule : public IModuleInterface
+{
+public:
+	FChangeDescriptionGeneratorModule();
+	virtual ~FChangeDescriptionGeneratorModule() override;
+
+	static FChangeDescriptionGeneratorModule& Get();
+	static bool IsAvailable();
+
+	virtual void StartupModule() override;
+	virtual void ShutdownModule() override;
+
+	/** Opens the window to write a new changelist, optionally taking files from the default changelist. */
+	void OpenNewChangelistWindow();
+
+	/** Opens the window for every file currently in the default changelist. */
+	void OpenSortDefaultChangelistWindow();
+
+	/** Opens the window to rewrite the description of a pending changelist with the smart buttons. */
+	void OpenEditDescriptionWindow();
+
+	FChangelistSuggestions& GetSuggestions() const { return *Suggestions; }
+	TSharedRef<FBrowserTaskScanner> GetBrowserScanner() const { return BrowserScanner.ToSharedRef(); }
+	TSharedRef<FJiraTaskSource> GetJiraSource() const { return JiraSource.ToSharedRef(); }
+
+private:
+	void RegisterMenus();
+
+	TUniquePtr<FChangelistSuggestions> Suggestions;
+	TSharedPtr<FBrowserTaskScanner> BrowserScanner;
+	TSharedPtr<FJiraTaskSource> JiraSource;
+	TSharedPtr<FChangelistWatcher> Watcher;
+	TSharedPtr<FChangelistSubmitCheck> SubmitCheck;
+};

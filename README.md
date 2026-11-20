@@ -1,0 +1,217 @@
+# Change Description Generator
+
+An Unreal Editor plugin that keeps files out of the **default changelist** and makes changelist descriptions faster to
+write.
+
+1. **Catches files placed in the default changelist.** When the editor marks a new asset for add, checks a file out,
+   or marks one for delete, the file goes to the default changelist. The plugin notices and asks where it belongs:
+   - **an existing changelist**, picked from the pending changelists (number and first line of the description),
+   - **a new changelist**, written right there with the smart description buttons,
+   - or **leave it in default**.
+
+   Files that arrive together (a save of several assets, for example) are asked about together. Files that arrive while
+   the window is open are added to it. **World Partition actors** (one file per actor) are listed by their actor label,
+   e.g. *BP_Door_12*, instead of their hashed file name, and grouped under their level with a checkbox for the whole
+   level. Large groups start collapsed.
+
+   The **most likely changelist is selected first**, with the reason shown under the picker: one that already has
+   changes to the same level, then one with files from the same folder, then the one used last. Most of the time
+   Ctrl+Enter is all it takes. Check **"Send new files to this changelist without asking"** and later files are
+   moved there automatically for the rest of the session. A notification tells you each time, with a
+   *Stop auto-sorting* link.
+2. **Smart buttons below the description box.** Each one drops down a list, and clicking an entry inserts it at the
+   cursor. **Shift+click** inserts the long form: the full package path, or the task's URL.
+
+   | Button | Lists |
+   | --- | --- |
+   | **This Change** | A one-line summary of the checked files (*"Updated SM_Rock, T_Rock_D. Added BP_Door. Arena: 12 actors edited, 2 added."*), the full file list, or any one file. |
+   | **Tasks & Bugs** | Your **Jira issues** (when set up, see below), then tasks and bugs from your browser's **open tabs** and **recent history**: Jira, Azure DevOps, GitHub, GitLab, Linear, YouTrack, ShotGrid. You can add your own tracker. |
+   | **Recent Files** | Assets you saved recently. |
+   | **Recent Assets** | Assets you opened in an asset editor recently. |
+   | **Recent Levels** | The levels open now, then the levels you opened or saved recently. |
+   | **Shipping Levels** | Levels listed in the project settings, plus the maps the project packages (*List of maps to include in a packaged build*) and the game default map. |
+   | **Department** | Art, Animation, Audio, Design, Engineering, Level Design, Lighting, UI, VFX, QA, Build. Inserts `[Art] `. |
+   | **Bug Status** | Fixed, Partial fix, WIP, Needs verification, Regression fix, Workaround, Cannot reproduce, Won't fix. |
+   | **Change Type** | Feature, Bug fix, Polish, Optimization, Refactor, Cleanup... |
+   | **Tags** | `#review`, `#rb none`, `#jira none`, `#preflight`... each on a new line. |
+   | **Recent Descriptions** | Descriptions of the changelists you created recently. |
+
+   Department, Bug Status, Change Type and Tags are **plain lists you edit**. You can rename them, delete them or add
+   more. Each list has its own insert format, like `[{0}] ` or `{0}: `. Long drop-downs can be searched by typing.
+
+You can also open the window yourself: *Tools > Change Description Generator > New Changelist...* writes a new changelist and
+can take files from the default changelist. *Sort Default Changelist...* sorts whatever is in the default changelist
+now. **Edit Changelist Description...** rewrites the description of a pending changelist with the same smart
+buttons. These entries are also in the source control menu of the status bar, and *Edit Description* and *New
+Changelist* are in the right-click menu of the **View Changelists** window. That menu doesn't tell plugins which
+changelist was clicked, so the window opens with a changelist picker, on the one you used last.
+
+## Installing
+
+1. Clone or copy this repository into your project's `Plugins/` folder, e.g.
+   `git clone https://github.com/wtbuser/ChangeDescriptionGenerator Plugins/ChangeDescriptionGenerator`.
+2. Regenerate project files and build, or let the editor compile it on startup.
+3. Enable **Change Description Generator** under *Edit > Plugins* if it is not enabled already. It enables the engine's
+   **SQLiteCore** plugin, which it uses to read browser history.
+
+It is an editor-only module (`Type: Editor`, loaded at `PostEngineInit`), written against UE 5.1+ APIs. It needs a
+source control provider that has changelists, such as **Perforce** or Unity Version Control. With Git or SVN, the
+smart description buttons still work, but there's nothing to sort.
+
+## How the default changelist is caught
+
+The engine has no hook to choose a changelist *before* a file is marked for add or checked out: those operations always
+target the default changelist. So the plugin catches the files right after they land:
+
+1. It listens to the source control provider's *state changed* event, and waits `PromptDelay` (1 s) so a batch of saves
+   is handled once.
+2. It checks the source control cache for a pending file it has not seen yet. This check is cheap and makes no server
+   call.
+3. If it finds one, it refreshes the pending changelists (`FUpdatePendingChangelistsStatus`) and takes the files that
+   are new in the default changelist.
+4. It asks where they go, then moves them (`FMoveToChangelist`) or creates the changelist (`FNewChangelist`).
+
+When the editor starts, everything already pending is recorded as known, so you are only asked about files that arrive
+afterwards. A reverted file is forgotten, so it is caught again if it comes back. The window never opens on top of a
+modal dialog (save, check out) or during Play In Editor. It waits until they close.
+
+Files changed outside the editor (in P4V, say) are not caught. The editor does not hear about them.
+
+## Jira
+
+To list each user's Jira issues under **Tasks & Bugs**:
+
+1. In *Project Settings > Plugins > Change Description Generator > Jira*, set **Jira Url**, e.g. `https://studio.atlassian.net`
+   (Jira Cloud) or `https://jira.studio.com` (Jira Data Center / Server). Submit `DefaultEditor.ini`.
+2. Each user enters their credentials in *Editor Preferences > Plugins > Change Description Generator > Jira*:
+
+   | | Jira User | Jira Token |
+   | --- | --- | --- |
+   | Jira Cloud | your Atlassian account email | an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) |
+   | Jira Data Center, token | leave empty | a personal access token (*Profile > Personal Access Tokens*) |
+   | Jira Data Center, password | your user name | your password |
+
+Issues come from **Jira Query**, by default `assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`.
+Users can override it with **Jira Query Override**. Each issue is listed as *PROJ-123 [In Progress] Summary*. Clicking
+it inserts **Jira Insert Format** (`{id} ` by default; `{title}`, `{status}`, `{type}` and `{url}` also work).
+Shift+click inserts the URL. Results are cached for a minute, and *Refresh Jira* in the drop-down runs the query
+again. Jira Cloud uses REST API v3 (`/rest/api/3/search/jql`), Data Center uses v2 (`/rest/api/2/search`).
+
+The token is saved in plain text in `Saved/Config/<Platform>/EditorPerProjectUserSettings.ini`. That file is per user
+and never submitted, but it is readable by anyone with access to the machine.
+
+## Tasks and bugs from the browser
+
+Nothing is read until you allow it. The first time you open **Tasks & Bugs**, it asks *"Also look for tasks in your
+browser tabs and history?"* with **Allow** and **Don't Allow**. The answer is saved, and you can change it later with
+*Editor Preferences > Browser Access* (`Ask`, `Allowed`, `Off`).
+
+Once allowed, the **Tasks & Bugs** button reads the browsers installed on this machine: Chrome, Edge, Brave, Vivaldi, Opera,
+Chromium (every profile) and Firefox (every profile), on Windows, macOS and Linux.
+
+- **Open tabs** come from Chromium's session files (`Sessions/Session_*`) and Firefox's
+  `sessionstore-backups/recovery.jsonlz4`.
+- **History** comes from Chromium's `History` and Firefox's `places.sqlite` databases. The plugin copies them to
+  `Saved/ChangeDescriptionGenerator/` first, because the browser keeps them locked, and deletes the copies afterwards.
+
+Only URLs matching a **tracker pattern** are kept. The plugin shows the task id and a cleaned-up page title
+(*"PROJ-123  Crash when saving"*). Nothing is sent anywhere. The scan runs on a worker thread when the window opens,
+and its results are cached for 30 seconds. **Scan Again** in the drop-down forces a new scan.
+
+Tracker patterns live in *Project Settings > Plugins > Change Description Generator > Tracker Patterns*. Each one is a regular
+expression whose first capture group is the id, plus an insert format:
+
+| Tracker | URL pattern | Inserts |
+| --- | --- | --- |
+| Jira | `/browse/([A-Z][A-Z0-9_]+-[0-9]+)`, `[?&]selectedIssue=(...)` | `PROJ-123 ` |
+| Azure DevOps | `/_workitems/edit/([0-9]+)` | `#1234 ` |
+| GitHub | `github\.com/[^/]+/[^/]+/issues/([0-9]+)` | `#12 ` |
+| GitLab | `/-/issues/([0-9]+)` | `#12 ` |
+| Linear | `linear\.app/[^/]+/issue/([A-Z][A-Z0-9]+-[0-9]+)` | `ENG-42 ` |
+| YouTrack | `youtrack[^/]*/(?:[^?#]*/)?issue/([A-Z][A-Z0-9_]+-[0-9]+)` | `PROJ-7 ` |
+| ShotGrid | `(?:shotgrid\.autodesk\.com\|shotgunstudio\.com)/detail/(?:Task\|Ticket\|Bug)/([0-9]+)` | `Task 5678 ` |
+
+The insert format can use `{id}`, `{title}`, `{url}` and `{tracker}`. For example, `{id}: {title}` gives
+*"PROJ-123: Crash when saving"*. For a self-hosted tracker, add a pattern. For a browser profile in an unusual place,
+add its history file under *Editor Preferences > Additional Browser History Files*.
+
+## Path rules (optional, off by default)
+
+*Project Settings > Path Rules*. Each rule has path wildcards (`/Game/Audio/*`, `*.wav`, `*/Source/*`), a
+**description prefix** (`[Audio] `) and a **changelist keyword** (`[Audio]`). When files match a rule:
+
+- a pending changelist whose description contains the keyword is **selected first** ("matches the Audio path rule"),
+- a new changelist's description **starts with the prefix**.
+
+Rules only change what is selected or pre-filled when the window opens. They never move files, open windows or
+add prompts. World Partition actors follow the rules of their level. The project comes with example rules (Audio,
+Animation, UI, VFX, code, config) that do nothing until **Enable Path Rules** is turned on. A user who doesn't want
+them can tick *Editor Preferences > Ignore Path Rules*.
+
+## Description checks (optional, off by default)
+
+*Project Settings > Description Checks > Check Descriptions*. When on, descriptions are checked for:
+
+- a **task or bug id** (`Task Id Pattern`, matches `PROJ-123` and `#123` by default),
+- an entry from each **required category**, e.g. `Department` (any of its entries, like `Art`, anywhere in the text),
+- a **minimum length**, not counting the template (10 characters by default),
+- a description that is still the **unchanged template**.
+
+Problems show live, in orange, under the description box of the Change Description Generator window. With **Check On Submit**
+(on by default once checks are enabled), they also appear as warnings in the editor's **Submit** dialog, through the
+same pre-submit validation step that Data Validation and Level Diff use. Checks are **warnings only**: they never block
+a submit. The default changelist is not checked at submit, since its description is written in the Submit dialog
+itself. The submit check reads the changelist's saved description, so text typed in the Submit dialog itself is not
+re-checked there.
+
+## Settings
+
+**Project Settings > Plugins > Change Description Generator** (saved to `DefaultEditor.ini`, shared with the team):
+
+| Setting | Default | |
+| --- | --- | --- |
+| Description Template | empty | Text a new description starts with. |
+| Categories | Department, Bug Status, Change Type, Tags | The editable drop-down buttons: name, entries, insert format (`{0}` is the entry, `\n` a new line). |
+| Shipping Levels | empty | Levels listed under *Shipping Levels*. |
+| Include Packaging Maps | on | Also list the packaged maps and the game default map. |
+| Tracker Patterns | see above | How tasks and bugs are recognized in URLs. |
+| Enable Path Rules / Path Rules | off / examples | See *Path rules*. |
+| Check Descriptions, Check On Submit, Require Task Id, Task Id Pattern, Required Categories, Minimum Length, Warn If Template Unchanged | off, on, on, `PROJ-123` / `#123`, empty, 10, on | See *Description checks*. |
+| Jira Url / Jira Query / Jira Insert Format / Jira Max Issues | empty / my open issues / `{id} ` / 30 | See *Jira*. |
+
+**Editor Preferences > Plugins > Change Description Generator** (per user):
+
+| Setting | Default | |
+| --- | --- | --- |
+| Prompt For Default Changelist | on | Ask when files land in the default changelist. |
+| Prompt Style | Window | `Window` opens the window right away. `Notification` shows a toast with *Choose Changelist...* / *Leave in Default* first. |
+| Catch Added / Checked Out / Deleted Files | on / on / on | Which kinds of files to ask about. |
+| Ignored Files | empty | Wildcards matched against the full path and the package name, e.g. `*.ini`, `/Game/Developers/*`. |
+| Prompt Delay | 1 s | How long to wait after the last source control change. |
+| Wait For Play In Editor To End | on | Don't interrupt PIE. |
+| Personal Categories | empty | Your own extra drop-down buttons. |
+| Max Recent Items | 25 | How many recent files, assets, levels and descriptions are kept. |
+| Ignore Path Rules | off | Ignore the project's path rules. |
+| Browser Access | Ask | `Ask` the first time, `Allowed` or `Off`. |
+| Browser History Days | 7 | How far back the history goes. |
+| Max Browser Tasks | 40 | How many tasks are listed. |
+| Additional Browser History Files | empty | Extra Chromium `History` or Firefox `places.sqlite` files. |
+| Jira User / Jira Token / Jira Query Override | empty | Your Jira credentials, and your own query. |
+
+Recent files, assets, levels and descriptions are kept in `EditorPerProjectUserSettings.ini`, so they survive editor
+restarts.
+
+## Code layout
+
+| File | Role |
+| --- | --- |
+| `ChangelistWatcher` | Notices files arriving in the default changelist, routes them (window, notification or auto-sort). |
+| `ChangelistOperations` | Wrappers for the source control changelist operations (list, refresh, create, move, edit), and World Partition actor names. |
+| `ChangelistRules` | Path rules, the likely-changelist guess, and the description checks. |
+| `ChangelistSubmitCheck` | Adds the description checks to the Submit dialog's validation. |
+| `JiraTaskSource` | Queries Jira for the user's issues. |
+| `SChangelistPrompt` | The window: file tree grouped by level, existing / new / leave choice, auto-sort checkbox; also the New and Edit Description windows. |
+| `SChangelistDescriptionEditor` | The description box and its smart buttons. Reusable on its own. |
+| `ChangelistSuggestions` | Records recent saves, opened assets and levels, and turns everything into suggestions. |
+| `BrowserTaskScanner` | Reads browser sessions and history on a worker thread and matches the tracker patterns. |
+| `ChangeDescriptionGeneratorSettings` | Project and user settings. |
