@@ -17,6 +17,9 @@ namespace ChangeDescriptionGenerator
 
 	FChangelistFile MakeFile(const FSourceControlStateRef& State);
 
+	/** For a World Partition actor package ("/Game/__ExternalActors__/Maps/Arena/A/BC/DEF123"), its level ("/Game/Maps/Arena"). */
+	bool GetExternalPackageLevel(const FString& PackageName, FString& OutLevelPackageName);
+
 	/** The pending changelists from the source control cache, default first, then by number. */
 	TArray<FPendingChangelistInfo> GetCachedChangelists();
 

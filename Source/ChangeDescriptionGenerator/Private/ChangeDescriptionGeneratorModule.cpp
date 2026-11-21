@@ -1,5 +1,6 @@
 #include "ChangeDescriptionGeneratorModule.h"
 
+#include "AIActivity.h"
 #include "BrowserTaskScanner.h"
 #include "ChangelistOperations.h"
 #include "ChangelistSubmitCheck.h"
@@ -31,6 +32,9 @@ void FChangeDescriptionGeneratorModule::StartupModule()
 	Suggestions = MakeUnique<FChangelistSuggestions>();
 	BrowserScanner = MakeShared<FBrowserTaskScanner>();
 	JiraSource = MakeShared<FJiraTaskSource>();
+	AIScanner = MakeShared<FAIActivityScanner>();
+	AIActivityLog = MakeShared<FAIActivityLog>();
+	AIActivityLog->Initialize();
 
 	// No prompts in commandlets, automation or build machines.
 	if (!IsRunningCommandlet() && !FApp::IsUnattended())
@@ -62,6 +66,12 @@ void FChangeDescriptionGeneratorModule::ShutdownModule()
 		Watcher.Reset();
 	}
 	JiraSource.Reset();
+	if (AIActivityLog)
+	{
+		AIActivityLog->Shutdown();
+		AIActivityLog.Reset();
+	}
+	AIScanner.Reset();
 	BrowserScanner.Reset();
 	Suggestions.Reset();
 }
@@ -119,6 +129,46 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 			LOCTEXT("EditDescriptionTooltip", "Rewrite the description of a pending changelist with the smart description buttons."),
 			Icon,
 			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute));
+
+		// For AI tools whose work can't be read from their logs (ChatGPT, claude.ai in a browser...).
+		Section.AddSubMenu(
+			"ChangeDescriptionGeneratorStartAISession",
+			LOCTEXT("StartAISession", "Start AI Session"),
+			LOCTEXT("StartAISessionTooltip", "For AI tools whose work can't be read, like ChatGPT or claude.ai in a browser: from now until you end the session, editor edits, saves and code or config changes on disk are listed under AI Changes as that tool's work."),
+			FNewToolMenuDelegate::CreateLambda([this](UToolMenu* SubMenu)
+			{
+				FToolMenuSection& AgentSection = SubMenu->AddSection("Agents");
+				for (const FString& Agent : AIActivity::GetManualSessionAgents())
+				{
+					AgentSection.AddMenuEntry(
+						FName(*Agent),
+						FText::FromString(Agent),
+						FText::GetEmpty(),
+						FSlateIcon(),
+						FUIAction(FExecuteAction::CreateLambda([this, Agent]() { if (AIActivityLog) { AIActivityLog->StartManualSession(Agent); } })));
+				}
+			}),
+			FUIAction(
+				FExecuteAction(),
+				FCanExecuteAction(),
+				FIsActionChecked(),
+				FIsActionButtonVisible::CreateLambda([this]() { return AIActivityLog && !AIActivityLog->IsManualSessionActive(); })),
+			EUserInterfaceActionType::None);
+
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorEndAISession",
+			TAttribute<FText>::CreateLambda([this]()
+			{
+				return FText::Format(LOCTEXT("EndAISession", "End AI Session ({0})"),
+					FText::FromString(AIActivityLog ? AIActivityLog->GetManualSessionLabel() : FString()));
+			}),
+			LOCTEXT("EndAISessionTooltip", "Stop counting editor edits, saves and code changes as AI work."),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([this]() { if (AIActivityLog) { AIActivityLog->EndManualSession(); } }),
+				FCanExecuteAction(),
+				FIsActionChecked(),
+				FIsActionButtonVisible::CreateLambda([this]() { return AIActivityLog && AIActivityLog->IsManualSessionActive(); })));
 
 		Section.AddMenuEntry(
 			"ChangeDescriptionGeneratorStopAutoSort",
