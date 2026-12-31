@@ -158,6 +158,12 @@ void SChangelistDescriptionEditor::Construct(const FArguments& InArgs)
 				}
 			};
 
+			// The project can turn the feature off for everyone: then there is nothing to ask or show.
+			if (!GetDefault<UChangeDescriptionGeneratorProjectSettings>()->bAllowReadingBrowsers)
+			{
+				return;
+			}
+
 			MenuBuilder.BeginSection(NAME_None, LOCTEXT("BrowserSection", "Browsers"));
 			switch (GetDefault<UChangeDescriptionGeneratorSettings>()->BrowserAccess)
 			{

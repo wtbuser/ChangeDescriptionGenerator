@@ -146,6 +146,14 @@ public:
 	TArray<FChangeDescriptionGeneratorTrackerPattern> TrackerPatterns;
 
 	/**
+	 * Let each user choose to have their browser tabs and history read for tasks and bugs (they are asked first, see
+	 * Editor Preferences > Browser Access). Turn off to remove the feature for everyone on the project: browsers are
+	 * never read and nobody is asked. Jira issues and the other buttons are not affected.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Tasks and Bugs")
+	bool bAllowReadingBrowsers = true;
+
+	/**
 	 * Use the path rules below to suggest a changelist and a description prefix for new files. Rules only pick what is
 	 * selected first in the window; they never move files or open anything by themselves.
 	 */
