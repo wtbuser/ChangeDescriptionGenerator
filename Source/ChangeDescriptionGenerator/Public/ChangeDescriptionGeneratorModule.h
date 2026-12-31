@@ -4,6 +4,8 @@
 #include "Modules/ModuleInterface.h"
 #include "Templates/UniquePtr.h"
 
+class FAIActivityLog;
+class FAIActivityScanner;
 class FBrowserTaskScanner;
 class FChangelistSubmitCheck;
 class FJiraTaskSource;
@@ -37,6 +39,8 @@ public:
 	FChangelistSuggestions& GetSuggestions() const { return *Suggestions; }
 	TSharedRef<FBrowserTaskScanner> GetBrowserScanner() const { return BrowserScanner.ToSharedRef(); }
 	TSharedRef<FJiraTaskSource> GetJiraSource() const { return JiraSource.ToSharedRef(); }
+	TSharedRef<FAIActivityScanner> GetAIScanner() const { return AIScanner.ToSharedRef(); }
+	TSharedRef<FAIActivityLog> GetAIActivityLog() const { return AIActivityLog.ToSharedRef(); }
 
 private:
 	void RegisterMenus();
@@ -44,6 +48,8 @@ private:
 	TUniquePtr<FChangelistSuggestions> Suggestions;
 	TSharedPtr<FBrowserTaskScanner> BrowserScanner;
 	TSharedPtr<FJiraTaskSource> JiraSource;
+	TSharedPtr<FAIActivityScanner> AIScanner;
+	TSharedPtr<FAIActivityLog> AIActivityLog;
 	TSharedPtr<FChangelistWatcher> Watcher;
 	TSharedPtr<FChangelistSubmitCheck> SubmitCheck;
 };

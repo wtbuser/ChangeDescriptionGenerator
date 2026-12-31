@@ -69,7 +69,7 @@ namespace ChangeDescriptionGenerator
 	}
 
 	/** "/Game/__ExternalActors__/Maps/Arena/A/BC/DEF123" -> "/Game/Maps/Arena". */
-	static bool GetExternalPackageLevel(const FString& PackageName, FString& OutLevelPackageName)
+	bool GetExternalPackageLevel(const FString& PackageName, FString& OutLevelPackageName)
 	{
 		for (const TCHAR* Marker : { TEXT("/__ExternalActors__/"), TEXT("/__ExternalObjects__/") })
 		{

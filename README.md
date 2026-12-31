@@ -27,6 +27,7 @@ write.
    | --- | --- |
    | **This Change** | A one-line summary of the checked files (*"Updated SM_Rock, T_Rock_D. Added BP_Door. Arena: 12 actors edited, 2 added."*), the full file list, or any one file. |
    | **Tasks & Bugs** | Your **Jira issues** (when set up, see below), then tasks and bugs from your browser's **open tabs** and **recent history**: Jira, Azure DevOps, GitHub, GitLab, Linear, YouTrack, ShotGrid. You can add your own tracker. |
+   | **AI Changes** | What AI tools did in this project: **Claude Code** and **Codex** sessions (what was asked, the code files edited, the assets touched through MCP tools), **notes agents left**, and **AI sessions you marked** for tools like ChatGPT. Sessions that touched the files being described come first. See *AI changes* below. |
    | **Recent Files** | Assets you saved recently. |
    | **Recent Assets** | Assets you opened in an asset editor recently. |
    | **Recent Levels** | The levels open now, then the levels you opened or saved recently. |
@@ -170,6 +171,69 @@ The insert format can use `{id}`, `{title}`, `{url}` and `{tracker}`. For exampl
 *"PROJ-123: Crash when saving"*. For a self-hosted tracker, add a pattern. For a browser profile in an unusual place,
 add its history file under *Editor Preferences > Additional Browser History Files*.
 
+## AI changes
+
+The **AI Changes** button lists AI work on the project, so a description can say what was AI-assisted. Click an
+entry to insert one line, e.g. *"AI-assisted (Claude Code): Add a door spawner to Arena"* (format: *Project Settings
+> AI Insert Format*, with `{agent}`, `{title}`, `{files}`, `{assets}`, `{edits}`, `{time}`). Shift+click inserts a
+detailed block:
+
+```
+AI-assisted (Claude Code, Nov 21 14:02-14:40): Add a door spawner to Arena
+- Code: DoorSpawner.cpp, DoorSpawner.h
+- Assets: BP_Door, Arena (actors)
+- tools: spawn_actor x12, set_actor_property x3; editor: Spawn Actor x12; saved: Arena (actors), BP_Door
+```
+
+Sessions that touched files of the changelist come first, under *Touched these files*, with one entry that sums
+them all up. The work comes from three places:
+
+| Source | What is read | Covers |
+| --- | --- | --- |
+| **AI session logs** (asks first) | Claude Code's `~/.claude/projects/*/*.jsonl` (or `$CLAUDE_CONFIG_DIR`) and Codex CLI's `~/.codex/sessions/**/*.jsonl` (or `$CODEX_HOME`), last 3 days | Claude Code in the terminal, the Claude desktop app's Code tab and the IDE extensions; Codex CLI. Code edited with their edit tools, and assets touched through **MCP tools**, such as an Unreal MCP server. |
+| **Notes agents leave** | `Saved/ChangeDescriptionGenerator/AINotes.jsonl` | Any agent that can run editor Python (most Unreal MCP servers can) or write a file. |
+| **AI sessions you mark** | Editor edits, saves, and code / config files changed on disk between *Start AI Session* and *End AI Session* | Tools whose work can't be read: **ChatGPT**, claude.ai or Gemini in a browser, Copilot... |
+
+A session log counts when the session ran in the project folder, edited a file in it, touched `/Game/...` assets,
+or used a tool whose name contains `unreal`. Next to each session, the plugin also lists what happened in the
+editor while it ran: the undoable edits (*Spawn Actor x12*) and the packages saved. Edits made through an Unreal
+MCP server go through the same editor operations, so they show up even when the session log says little. That
+editor list comes from memory, so it only covers what happened since the editor started.
+
+Agents often edit code through shell commands instead of their edit tools, and those edits aren't in the session
+log. So each session also lists the project's code and config files (`Source/`, `Config/`, `Plugins/`,
+`Content/Python/`) whose timestamp changed while it ran, as *"Also changed on disk during the session"*. Those can
+include your own edits made at the same time.
+
+**Reading the session logs needs permission.** The first time you open *AI Changes*, it asks *"Read your Claude Code
+and Codex session logs?"*. The answer is saved under *Editor Preferences > AI Access* (`Ask`, `Allowed`, `Off`). Only
+the sessions about this project are listed, and nothing leaves the machine. Notes and marked sessions work without it.
+
+**ChatGPT, claude.ai and other chat apps** keep conversations on their servers, so nothing can be read from them.
+Mark the time instead: *Tools > Change Description Generator > Start AI Session > ChatGPT* (also in the *AI Changes*
+drop-down), work, then *End AI Session*. Everything saved in the editor meanwhile, and the code and config files
+changed under `Source/`, `Config/`, `Plugins/` and `Content/Python/`, are listed as that session's work.
+
+**Agents can say what they did.** From editor Python, which most Unreal MCP servers can run:
+
+```python
+unreal.ChangeDescriptionGeneratorLibrary.add_ai_note(
+    "Claude", "Added a door spawner to Arena", ["/Game/Maps/Arena", "Source/Game/DoorSpawner.cpp"])
+```
+
+The same function is callable from Blueprints (*Add AI Note*). An agent working outside the editor can append the
+same JSON line to `Saved/ChangeDescriptionGenerator/AINotes.jsonl` itself:
+
+```json
+{"time": "2026-11-21T14:02:00Z", "agent": "Codex", "summary": "Added a door spawner", "files": ["Source/Game/DoorSpawner.cpp"]}
+```
+
+To make agents do it on their own, add a line like this to the project's `CLAUDE.md` or `AGENTS.md`:
+
+> When you change files or assets in this Unreal project, call
+> `unreal.ChangeDescriptionGeneratorLibrary.add_ai_note(agent, summary, files)` (or append a line to
+> `Saved/ChangeDescriptionGenerator/AINotes.jsonl`) with a one-line summary and the files or packages you changed.
+
 ## Path rules (optional, off by default)
 
 *Project Settings > Path Rules*. Each rule has path wildcards (`/Game/Audio/*`, `*.wav`, `*/Source/*`), a
@@ -215,6 +279,7 @@ re-checked there.
 | Hint Dependencies On Submit | on | In the Submit dialog, say where each missing referenced asset is and how to pull it in. |
 | Check Descriptions, Check On Submit, Require Task Id, Task Id Pattern, Required Categories, Minimum Length, Warn If Template Unchanged | off, on, on, `PROJ-123` / `#123`, empty, 10, on | See *Description checks*. |
 | Jira Url / Jira Query / Jira Insert Format / Jira Max Issues | empty / my open issues / `{id} ` / 30 | See *Jira*. |
+| AI Insert Format | `AI-assisted ({agent}): {title} ` | What *AI Changes* inserts. See *AI changes*. |
 
 **Editor Preferences > Plugins > Change Description Generator** (per user):
 
@@ -236,6 +301,10 @@ re-checked there.
 | Max Browser Tasks | 40 | How many tasks are listed. |
 | Additional Browser History Files | empty | Extra Chromium `History` or Firefox `places.sqlite` files. |
 | Jira User / Jira Token / Jira Query Override | empty | Your Jira credentials, and your own query. |
+| AI Access | Ask | Read Claude Code and Codex session logs: `Ask` the first time, `Allowed` or `Off`. |
+| Read Claude Code / Read Codex | on / on | Which session logs to read. |
+| AI History Days | 3 | How far back AI sessions and notes are listed. |
+| Claude Config Directory / Codex Home Directory | empty | Where the logs are, when not `~/.claude` / `~/.codex`. |
 
 Recent files, assets, levels and descriptions are kept in `EditorPerProjectUserSettings.ini`, so they survive editor
 restarts.
@@ -251,6 +320,8 @@ restarts.
 | `ChangelistRules` | Path rules, the likely-changelist guess, and the description checks. |
 | `ChangelistSubmitCheck` | Adds the description checks to the Submit dialog's validation. |
 | `JiraTaskSource` | Queries Jira for the user's issues. |
+| `AIActivity` | Reads Claude Code and Codex session logs, keeps the editor's recent edits and saves, manual AI sessions and agent notes. |
+| `ChangeDescriptionGeneratorLibrary` | `AddAINote`, callable from Python and Blueprints. |
 | `SChangelistPrompt` | The window: file tree grouped by level, existing / new / leave choice, auto-sort checkbox; also the New and Edit Description windows. |
 | `SChangelistDescriptionEditor` | The description box and its smart buttons. Reusable on its own. |
 | `ChangelistSuggestions` | Records recent saves, opened assets and levels, and turns everything into suggestions. |

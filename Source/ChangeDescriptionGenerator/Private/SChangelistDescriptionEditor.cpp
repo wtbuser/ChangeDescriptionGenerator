@@ -1,5 +1,6 @@
 #include "SChangelistDescriptionEditor.h"
 
+#include "AIActivity.h"
 #include "BrowserTaskScanner.h"
 #include "ChangeDescriptionGeneratorModule.h"
 #include "ChangeDescriptionGeneratorSettings.h"
@@ -201,6 +202,111 @@ void SChangelistDescriptionEditor::Construct(const FArguments& InArgs)
 					FSlateIcon(),
 					FUIAction(FExecuteAction::CreateLambda([SetBrowserAccess]() { SetBrowserAccess(EChangeDescriptionGeneratorBrowserAccess::Allowed); })));
 				break;
+			}
+			MenuBuilder.EndSection();
+		});
+
+	TSharedRef<FAIActivityScanner> AIScanner = Module.GetAIScanner();
+	TSharedRef<FAIActivityLog> AILog = Module.GetAIActivityLog();
+	AIScanner->RequestScan();
+	TWeakPtr<FAIActivityScanner> WeakAIScanner = AIScanner;
+	TWeakPtr<FAIActivityLog> WeakAILog = AILog;
+	AddButton(LOCTEXT("AIChanges", "AI Changes"),
+		LOCTEXT("AIChangesTooltip", "What AI tools did in this project: Claude Code and Codex sessions (prompt, files edited, assets touched through MCP), notes agents left, and AI sessions you marked from the Tools menu. Sessions that touched these files come first. Shift+click inserts a detailed block."),
+		"Icons.Help",
+		LOCTEXT("AIChangesEmpty", "No AI work found"),
+		[this, WeakAIScanner, WeakAILog]()
+		{
+			TSharedPtr<FAIActivityScanner> PinnedScanner = WeakAIScanner.Pin();
+			TSharedPtr<FAIActivityLog> PinnedLog = WeakAILog.Pin();
+			if (!PinnedLog)
+			{
+				return TArray<FChangelistSuggestion>();
+			}
+			TArray<FAISession> Sessions = PinnedLog->GetManualSessions();
+			Sessions.Append(AIActivity::ReadNotes(GetDefault<UChangeDescriptionGeneratorSettings>()->AIHistoryDays));
+			if (PinnedScanner)
+			{
+				Sessions.Append(PinnedScanner->GetSessions());
+			}
+			return AIActivity::BuildSuggestions(OnGetFiles.IsBound() ? OnGetFiles.Execute() : TArray<FChangelistFile>(), Sessions, *PinnedLog);
+		},
+		[WeakAIScanner]() { if (TSharedPtr<FAIActivityScanner> P = WeakAIScanner.Pin()) { P->RequestScan(); } },
+		[WeakAIScanner, WeakAILog](FMenuBuilder& MenuBuilder)
+		{
+			const FUIAction Disabled(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; }));
+			TSharedPtr<FAIActivityScanner> PinnedScanner = WeakAIScanner.Pin();
+			TSharedPtr<FAIActivityLog> PinnedLog = WeakAILog.Pin();
+			if (!PinnedScanner || !PinnedLog)
+			{
+				return;
+			}
+
+			auto SetAIAccess = [WeakAIScanner](EChangeDescriptionGeneratorAIAccess Access)
+			{
+				UChangeDescriptionGeneratorSettings* Settings = GetMutableDefault<UChangeDescriptionGeneratorSettings>();
+				Settings->AIAccess = Access;
+				Settings->SaveConfig();
+				if (TSharedPtr<FAIActivityScanner> P = WeakAIScanner.Pin())
+				{
+					P->RequestScan(0.0);
+				}
+			};
+
+			MenuBuilder.BeginSection(NAME_None, LOCTEXT("AILogsSection", "AI session logs"));
+			switch (GetDefault<UChangeDescriptionGeneratorSettings>()->AIAccess)
+			{
+			case EChangeDescriptionGeneratorAIAccess::Ask:
+				MenuBuilder.AddMenuEntry(
+					LOCTEXT("AIAsk", "Read your Claude Code and Codex session logs?"),
+					LOCTEXT("AIAskTooltip", "Reads the session logs these tools keep on this machine (~/.claude/projects and ~/.codex/sessions) to list the sessions that worked on this project: what was asked, the files edited, and the assets touched through MCP tools. Nothing leaves this machine. You can change this later in Editor Preferences > Plugins > Change Description Generator > AI Access."),
+					FSlateIcon(), Disabled);
+				MenuBuilder.AddMenuEntry(LOCTEXT("AIAllow", "Allow"), LOCTEXT("AIAllowTooltip", "Read the AI session logs, now and next time."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([SetAIAccess]() { SetAIAccess(EChangeDescriptionGeneratorAIAccess::Allowed); })));
+				MenuBuilder.AddMenuEntry(LOCTEXT("AIDeny", "Don't Allow"), LOCTEXT("AIDenyTooltip", "Never read them, and don't ask again. Notes and marked sessions still work."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([SetAIAccess]() { SetAIAccess(EChangeDescriptionGeneratorAIAccess::Off); })));
+				break;
+			case EChangeDescriptionGeneratorAIAccess::Allowed:
+				MenuBuilder.AddMenuEntry(
+					PinnedScanner->IsScanning() ? LOCTEXT("AIScanning", "Reading AI session logs... open this menu again in a moment") : FText::FromString(PinnedScanner->GetStatus()),
+					FText::FromString(PinnedScanner->GetStatus()), FSlateIcon(), Disabled);
+				MenuBuilder.AddMenuEntry(LOCTEXT("AIRescan", "Read Again"), LOCTEXT("AIRescanTooltip", "Read the AI session logs again."),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Refresh"),
+					FUIAction(
+						FExecuteAction::CreateLambda([WeakAIScanner]() { if (TSharedPtr<FAIActivityScanner> P = WeakAIScanner.Pin()) { P->RequestScan(0.0); } }),
+						FCanExecuteAction::CreateLambda([WeakAIScanner]() { TSharedPtr<FAIActivityScanner> P = WeakAIScanner.Pin(); return P && !P->IsScanning(); })));
+				break;
+			default:
+				MenuBuilder.AddMenuEntry(LOCTEXT("AIOff", "Reading AI session logs is off"), FText::GetEmpty(), FSlateIcon(), Disabled);
+				MenuBuilder.AddMenuEntry(LOCTEXT("AITurnOn", "Turn On"), LOCTEXT("AITurnOnTooltip", "Read the Claude Code and Codex session logs on this machine. Nothing leaves this machine."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([SetAIAccess]() { SetAIAccess(EChangeDescriptionGeneratorAIAccess::Allowed); })));
+				break;
+			}
+			MenuBuilder.EndSection();
+
+			// For tools whose work can't be read (ChatGPT, claude.ai...): mark the time spent with them.
+			MenuBuilder.BeginSection(NAME_None, LOCTEXT("AIManualSection", "Other AI tools"));
+			if (PinnedLog->IsManualSessionActive())
+			{
+				MenuBuilder.AddMenuEntry(
+					FText::Format(LOCTEXT("AIEndSession", "End AI Session ({0})"), FText::FromString(PinnedLog->GetManualSessionLabel())),
+					LOCTEXT("AIEndSessionTooltip", "Stop counting editor edits, saves and code changes as AI work."),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([WeakAILog]() { if (TSharedPtr<FAIActivityLog> P = WeakAILog.Pin()) { P->EndManualSession(); } })));
+			}
+			else
+			{
+				MenuBuilder.AddSubMenu(
+					LOCTEXT("AIStartSession", "Start AI Session"),
+					LOCTEXT("AIStartSessionTooltip", "For AI tools whose work can't be read, like ChatGPT or claude.ai in a browser: from now until you end the session, editor edits, saves and code or config changes on disk are listed as that tool's work."),
+					FNewMenuDelegate::CreateLambda([WeakAILog](FMenuBuilder& SubMenu)
+					{
+						for (const FString& Agent : AIActivity::GetManualSessionAgents())
+						{
+							SubMenu.AddMenuEntry(FText::FromString(Agent), FText::GetEmpty(), FSlateIcon(),
+								FUIAction(FExecuteAction::CreateLambda([WeakAILog, Agent]() { if (TSharedPtr<FAIActivityLog> P = WeakAILog.Pin()) { P->StartManualSession(Agent); } })));
+						}
+					}));
 			}
 			MenuBuilder.EndSection();
 		});

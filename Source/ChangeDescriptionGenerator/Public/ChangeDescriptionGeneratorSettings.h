@@ -99,6 +99,17 @@ enum class EChangeDescriptionGeneratorBrowserAccess : uint8
 };
 
 UENUM()
+enum class EChangeDescriptionGeneratorAIAccess : uint8
+{
+	/** Ask the first time the AI Changes button is opened. */
+	Ask,
+	/** Read the local session logs of AI coding tools (Claude Code, Codex CLI). */
+	Allowed,
+	/** Never read them. AI notes and manual AI sessions still work. */
+	Off,
+};
+
+UENUM()
 enum class EChangeDescriptionGeneratorPromptStyle : uint8
 {
 	/** Open the changelist window right away. */
@@ -220,6 +231,14 @@ public:
 
 	UPROPERTY(Config, EditAnywhere, Category = "Jira", meta = (ClampMin = "1", ClampMax = "100"))
 	int32 JiraMaxIssues = 30;
+
+	/**
+	 * What the AI Changes button inserts for a session. {agent} (Claude Code, Codex...), {title} (what was asked),
+	 * {files} (code files edited), {assets} (assets touched), {edits} (editor edits during the session) and {time}
+	 * are replaced. Shift+click inserts a detailed block instead.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes")
+	FString AIInsertFormat = TEXT("AI-assisted ({agent}): {title} ");
 };
 
 /**
@@ -339,4 +358,32 @@ public:
 	/** Use this query instead of the project's. Leave empty to use the project's. */
 	UPROPERTY(Config, EditAnywhere, Category = "Jira")
 	FString JiraQueryOverride;
+
+	/**
+	 * Read the local session logs of AI coding tools to list what they changed in this project: the prompts, the code
+	 * files they edited, and the assets they touched through MCP tools (e.g. an Unreal MCP server). Nothing leaves
+	 * this machine. Notes that agents add themselves, and AI sessions you start from the Tools menu, work either way.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes")
+	EChangeDescriptionGeneratorAIAccess AIAccess = EChangeDescriptionGeneratorAIAccess::Ask;
+
+	/** Claude Code (terminal, desktop app and IDE extensions): ~/.claude/projects. */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes", meta = (EditCondition = "AIAccess == EChangeDescriptionGeneratorAIAccess::Allowed"))
+	bool bReadClaudeCode = true;
+
+	/** OpenAI Codex CLI: ~/.codex/sessions. */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes", meta = (EditCondition = "AIAccess == EChangeDescriptionGeneratorAIAccess::Allowed"))
+	bool bReadCodex = true;
+
+	/** How far back AI sessions are listed. */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes", meta = (ClampMin = "1", ClampMax = "60", ForceUnits = "Days"))
+	int32 AIHistoryDays = 3;
+
+	/** Claude's folder, when not the default (~/.claude, or $CLAUDE_CONFIG_DIR). */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes", meta = (EditCondition = "AIAccess == EChangeDescriptionGeneratorAIAccess::Allowed && bReadClaudeCode"))
+	FString ClaudeConfigDirectory;
+
+	/** Codex's folder, when not the default (~/.codex, or $CODEX_HOME). */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes", meta = (EditCondition = "AIAccess == EChangeDescriptionGeneratorAIAccess::Allowed && bReadCodex"))
+	FString CodexHomeDirectory;
 };
