@@ -63,6 +63,15 @@ namespace ChangeDescriptionGenerator
 		return Result;
 	}
 
+	bool IsInProject(const FString& Filename)
+	{
+		// ProjectDir ends with a slash already; make sure there is exactly one.
+		FString ProjectDirectory = NormalizeFilename(FPaths::ProjectDir());
+		ProjectDirectory.RemoveFromEnd(TEXT("/"));
+		ProjectDirectory += TEXT("/");
+		return NormalizeFilename(Filename).StartsWith(ProjectDirectory, ESearchCase::IgnoreCase);
+	}
+
 	bool IsPending(const ISourceControlState& State)
 	{
 		return State.IsCheckedOut() || State.IsAdded() || State.IsDeleted();

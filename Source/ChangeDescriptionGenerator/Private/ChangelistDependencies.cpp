@@ -72,7 +72,6 @@ namespace ChangeDescriptionGenerator
 			return Result;
 		}
 		ISourceControlProvider& Provider = ISourceControlModule::Get().GetProvider();
-		const FString ProjectDirectory = NormalizeFilename(FPaths::ProjectDir()) + TEXT("/");
 
 		// Where each pending file is.
 		TMap<FString, const FPendingChangelistInfo*> ChangelistByFile;
@@ -146,7 +145,7 @@ namespace ChangeDescriptionGenerator
 					}
 					Filename = NormalizeFilename(Filename);
 					// Engine and engine-plugin content isn't in the project's workspace.
-					if (!Filename.StartsWith(ProjectDirectory, ESearchCase::IgnoreCase) || InTarget.Contains(Filename))
+					if (!IsInProject(Filename) || InTarget.Contains(Filename))
 					{
 						return;
 					}
@@ -187,17 +186,18 @@ namespace ChangeDescriptionGenerator
 
 				FMissingDependency Dependency;
 				const FPendingChangelistInfo* Where = ChangelistByFile.FindRef(Candidate.Filename);
-				if (State->IsAdded())
+				if (!State->IsSourceControlled() && State->CanAdd())
+				{
+					// The "?" in the Content Browser: on this machine only.
+					Dependency.Problem = EDependencyProblem::NotInSourceControl;
+				}
+				else if (State->IsAdded())
 				{
 					Dependency.Problem = EDependencyProblem::AddedElsewhere;
 				}
 				else if (State->IsCheckedOut() || State->IsModified())
 				{
 					Dependency.Problem = EDependencyProblem::ModifiedElsewhere;
-				}
-				else if (!State->IsSourceControlled() && State->CanAdd())
-				{
-					Dependency.Problem = EDependencyProblem::NotInSourceControl;
 				}
 				else
 				{

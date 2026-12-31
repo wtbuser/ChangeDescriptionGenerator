@@ -12,6 +12,9 @@ namespace ChangeDescriptionGenerator
 	/** Full, normalized path, so the same file always compares equal. */
 	FString NormalizeFilename(const FString& Filename);
 
+	/** The file is in the project's folder (engine and engine-plugin content isn't). */
+	bool IsInProject(const FString& Filename);
+
 	/** True when the file is pending in any changelist (checked out, added or deleted). */
 	bool IsPending(const ISourceControlState& State);
 
