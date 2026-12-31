@@ -106,6 +106,10 @@ Nothing is read until you allow it. The first time you open **Tasks & Bugs**, it
 browser tabs and history?"* with **Allow** and **Don't Allow**. The answer is saved, and you can change it later with
 *Editor Preferences > Browser Access* (`Ask`, `Allowed`, `Off`).
 
+To remove the feature for everyone on a project, untick *Project Settings > Plugins > Change Description Generator >
+Allow Reading Browsers*. Browsers are then never read and nobody is asked; Jira issues still appear under
+**Tasks & Bugs**.
+
 Once allowed, the **Tasks & Bugs** button reads the browsers installed on this machine: Chrome, Edge, Brave, Vivaldi, Opera,
 Chromium (every profile) and Firefox (every profile), on Windows, macOS and Linux.
 
@@ -175,6 +179,7 @@ re-checked there.
 | Shipping Levels | empty | Levels listed under *Shipping Levels*. |
 | Include Packaging Maps | on | Also list the packaged maps and the game default map. |
 | Tracker Patterns | see above | How tasks and bugs are recognized in URLs. |
+| Allow Reading Browsers | on | Off removes browser reading for everyone on the project (no one is asked). |
 | Enable Path Rules / Path Rules | off / examples | See *Path rules*. |
 | Check Descriptions, Check On Submit, Require Task Id, Task Id Pattern, Required Categories, Minimum Length, Warn If Template Unchanged | off, on, on, `PROJ-123` / `#123`, empty, 10, on | See *Description checks*. |
 | Jira Url / Jira Query / Jira Insert Format / Jira Max Issues | empty / my open issues / `{id} ` / 30 | See *Jira*. |
@@ -192,7 +197,7 @@ re-checked there.
 | Personal Categories | empty | Your own extra drop-down buttons. |
 | Max Recent Items | 25 | How many recent files, assets, levels and descriptions are kept. |
 | Ignore Path Rules | off | Ignore the project's path rules. |
-| Browser Access | Ask | `Ask` the first time, `Allowed` or `Off`. |
+| Browser Access | Ask | `Ask` the first time, `Allowed` or `Off`. Has no effect when the project turns *Allow Reading Browsers* off. |
 | Browser History Days | 7 | How far back the history goes. |
 | Max Browser Tasks | 40 | How many tasks are listed. |
 | Additional Browser History Files | empty | Extra Chromium `History` or Firefox `places.sqlite` files. |

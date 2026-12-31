@@ -624,6 +624,13 @@ namespace BrowserTaskScannerPrivate
 
 void FBrowserTaskScanner::RequestScan(double MinInterval)
 {
+	if (!GetDefault<UChangeDescriptionGeneratorProjectSettings>()->bAllowReadingBrowsers)
+	{
+		Tasks.Reset();
+		Status = TEXT("Reading browsers is turned off for this project (Project Settings > Plugins > Change Description Generator).");
+		return;
+	}
+
 	const UChangeDescriptionGeneratorSettings* Settings = GetDefault<UChangeDescriptionGeneratorSettings>();
 	if (Settings->BrowserAccess != EChangeDescriptionGeneratorBrowserAccess::Allowed)
 	{
