@@ -25,8 +25,10 @@ struct FChangelistFile
 	 * "BP_Door_12 (Arena)" for a World Partition actor (one file per actor) instead of its hashed file name.
 	 */
 	FString DisplayName;
-	/** Asset, actor or file name without its path (Arena, BP_Door_12). */
+	/** Asset or file name without its path (Arena). For a World Partition actor, its hashed file name. */
 	FString ShortName;
+	/** World Partition actors: the actor's label (BP_Door_12), or its class when it isn't loaded. Empty otherwise. */
+	FString ActorLabel;
 	/** The level the file belongs to: the level itself, or the level of an external actor. Empty otherwise. */
 	FString LevelPackageName;
 	/** A World Partition actor or object file (__ExternalActors__ / __ExternalObjects__). */
@@ -35,6 +37,13 @@ struct FChangelistFile
 
 	bool IsAsset() const { return !PackageName.IsEmpty(); }
 	FString GetLevelName() const;
+	/**
+	 * The name to list: ShortName, and for a World Partition actor its label in parentheses,
+	 * "58E3PLY8JFYHUCC81NRKQ2 (BP_Door_12)", with the level when bWithLevel ("... (BP_Door_12, Arena)").
+	 */
+	FString GetListName(bool bWithLevel) const;
+	/** The name to insert in a description: the actor label for a World Partition actor, otherwise ShortName. */
+	FString GetFriendlyName() const { return bIsExternalActor && !ActorLabel.IsEmpty() ? ActorLabel : ShortName; }
 };
 
 /** A pending changelist, as last reported by source control. */

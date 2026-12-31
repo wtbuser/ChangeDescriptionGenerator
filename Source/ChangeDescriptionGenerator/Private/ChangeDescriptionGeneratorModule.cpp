@@ -90,6 +90,14 @@ void FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow()
 	}
 }
 
+void FChangeDescriptionGeneratorModule::OpenDependenciesWindow()
+{
+	if (Watcher)
+	{
+		Watcher->OpenDependenciesWindow();
+	}
+}
+
 void FChangeDescriptionGeneratorModule::RegisterMenus()
 {
 	FToolMenuOwnerScoped OwnerScoped(this);
@@ -119,6 +127,13 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 			LOCTEXT("EditDescriptionTooltip", "Rewrite the description of a pending changelist with the smart description buttons."),
 			Icon,
 			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute));
+
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorDependencies",
+			LOCTEXT("GatherDependencies", "Gather Missing Dependencies..."),
+			LOCTEXT("GatherDependenciesTooltip", "List the assets a changelist references that wouldn't be submitted with it (not in source control, or in another changelist), and pull them in. Fixes \"is referenced and must also be added to revision control\" when submitting."),
+			Icon,
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute));
 
 		Section.AddMenuEntry(
 			"ChangeDescriptionGeneratorStopAutoSort",
@@ -159,6 +174,12 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 			LOCTEXT("NewChangelistContextTooltip", "Write a new changelist with Change Description Generator's smart buttons."),
 			Icon,
 			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenNewChangelistWindow), CanExecute));
+		Section.AddMenuEntry(
+			"ChangeDescriptionGeneratorDependenciesFromChangelists",
+			LOCTEXT("GatherDependenciesContext", "Gather Missing Dependencies..."),
+			LOCTEXT("GatherDependenciesContextTooltip", "Pull in the assets a changelist references that wouldn't be submitted with it."),
+			Icon,
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute));
 	}
 
 	// The source control (revision control) menu in the status bar.

@@ -187,6 +187,15 @@ public:
 	bool bWarnIfTemplateUnchanged = true;
 
 	/**
+	 * In the Submit dialog, when assets of the changelist reference assets that aren't submitted with it (not in source
+	 * control yet, or marked for add in another changelist), add a warning saying where each one is and how to pull it
+	 * in (Tools > Change Description Generator > Gather Missing Dependencies). The engine's own error only says they
+	 * are missing.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Dependencies")
+	bool bHintDependenciesOnSubmit = true;
+
+	/**
 	 * Your Jira site, e.g. https://studio.atlassian.net (Jira Cloud) or https://jira.studio.com (Jira Data Center).
 	 * When set, each user who enters their credentials in Editor Preferences sees their assigned issues under Tasks & Bugs.
 	 */
@@ -248,6 +257,18 @@ public:
 	/** Files matching any of these wildcards are left alone, e.g. "*.ini" or "/Game/Developers/*". Matched against the full path and the package name. */
 	UPROPERTY(Config, EditAnywhere, Category = "Default Changelist", meta = (EditCondition = "bPromptForDefaultChangelist"))
 	TArray<FString> IgnoredFiles;
+
+	/**
+	 * After files are moved to a changelist (or a changelist is created) from the Change Description Generator window,
+	 * look for assets they reference that the changelist also needs: not in source control yet, or marked for add in
+	 * another changelist. When there are some, a window lists them so they can be pulled in.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Default Changelist")
+	bool bCheckDependenciesAfterMove = true;
+
+	/** Also list softly referenced assets (soft object paths) when gathering dependencies. They start unchecked. */
+	UPROPERTY(Config, EditAnywhere, Category = "Default Changelist")
+	bool bIncludeSoftReferences = false;
 
 	/** Wait this long after the last source control change before asking, so files saved together are asked about together. */
 	UPROPERTY(Config, EditAnywhere, Category = "Default Changelist", meta = (ClampMin = "0.0", ForceUnits = "Seconds", EditCondition = "bPromptForDefaultChangelist"))

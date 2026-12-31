@@ -367,14 +367,37 @@ TArray<FChangelistSuggestion> FChangelistSuggestions::GetFileSuggestions(const T
 		Suggestion.Section = TEXT("Summary");
 	}
 
+	// Assets and other files first, then World Partition actors under their level, by label.
+	TArray<const FChangelistFile*> Sorted;
 	for (const FChangelistFile& File : Files)
 	{
+		Sorted.Add(&File);
+	}
+	Sorted.StableSort([](const FChangelistFile& A, const FChangelistFile& B)
+	{
+		if (A.bIsExternalActor != B.bIsExternalActor)
+		{
+			return !A.bIsExternalActor;
+		}
+		if (A.bIsExternalActor && A.LevelPackageName != B.LevelPackageName)
+		{
+			return A.LevelPackageName < B.LevelPackageName;
+		}
+		return A.GetFriendlyName() < B.GetFriendlyName();
+	});
+
+	for (const FChangelistFile* File : Sorted)
+	{
+		const FString Kind = ChangeDescriptionGenerator::GetKindText(File->Kind).ToString();
 		FChangelistSuggestion& Suggestion = Result.AddDefaulted_GetRef();
-		Suggestion.Label = FString::Printf(TEXT("%s  (%s)"), *File.ShortName, *ChangeDescriptionGenerator::GetKindText(File.Kind).ToString());
-		Suggestion.Tooltip = File.DisplayName;
-		Suggestion.InsertText = File.ShortName + TEXT(" ");
-		Suggestion.AltInsertText = File.DisplayName + TEXT(" ");
-		Suggestion.Section = TEXT("Files");
+		// "58E3PLY8JFYHUCC81NRKQ2 (BP_Door_12) - Add" for an actor, "SM_Rock - Edit" otherwise.
+		Suggestion.Label = FString::Printf(TEXT("%s - %s"), *File->GetListName(false), *Kind);
+		Suggestion.Tooltip = File->PackageName.IsEmpty() ? File->DisplayName : File->DisplayName + TEXT("\n") + File->PackageName;
+		Suggestion.InsertText = File->GetFriendlyName() + TEXT(" ");
+		Suggestion.AltInsertText = (File->PackageName.IsEmpty() ? File->DisplayName : File->PackageName) + TEXT(" ");
+		Suggestion.Section = File->bIsExternalActor
+			? FString::Printf(TEXT("%s actors"), File->GetLevelName().IsEmpty() ? TEXT("World Partition") : *File->GetLevelName())
+			: FString(TEXT("Files"));
 	}
 	return Result;
 }

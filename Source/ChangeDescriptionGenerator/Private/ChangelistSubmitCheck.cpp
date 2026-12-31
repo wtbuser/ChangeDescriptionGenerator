@@ -1,6 +1,8 @@
 #include "ChangelistSubmitCheck.h"
 
 #include "ChangeDescriptionGeneratorSettings.h"
+#include "ChangelistDependencies.h"
+#include "ChangelistOperations.h"
 #include "ChangelistRules.h"
 #include "ISourceControlChangelist.h"
 #include "ISourceControlChangelistState.h"
@@ -75,12 +77,10 @@ void FChangelistSubmitCheck::Validate(FSourceControlChangelistPtr Changelist, ED
 	PreviousValidation.ExecuteIfBound(Changelist, OutResult, OutErrors, OutWarnings);
 
 	const UChangeDescriptionGeneratorProjectSettings* Settings = GetDefault<UChangeDescriptionGeneratorProjectSettings>();
-	// The default changelist has no description until the Submit dialog asks for one: nothing to check yet.
-	if (!Settings->bCheckDescriptions || !Settings->bCheckOnSubmit || !Changelist.IsValid() || Changelist->IsDefault())
+	if (!Changelist.IsValid())
 	{
 		return;
 	}
-
 	const FSourceControlChangelistStatePtr State = ISourceControlModule::Get().GetProvider().GetState(Changelist.ToSharedRef(), EStateCacheUsage::Use);
 	if (!State.IsValid())
 	{
@@ -88,9 +88,43 @@ void FChangelistSubmitCheck::Validate(FSourceControlChangelistPtr Changelist, ED
 	}
 
 	// Warnings only: the decision to submit stays with the user.
-	for (const FText& Warning : ChangeDescriptionGenerator::CheckDescription(State->GetDescriptionText().ToString()))
+	// The default changelist has no description until the Submit dialog asks for one: nothing to check yet.
+	if (Settings->bCheckDescriptions && Settings->bCheckOnSubmit && !Changelist->IsDefault())
 	{
-		OutWarnings.Add(FText::Format(LOCTEXT("SubmitWarning", "Changelist {0} description: {1}"), State->GetDisplayText(), Warning));
+		for (const FText& Warning : ChangeDescriptionGenerator::CheckDescription(State->GetDescriptionText().ToString()))
+		{
+			OutWarnings.Add(FText::Format(LOCTEXT("SubmitWarning", "Changelist {0} description: {1}"), State->GetDisplayText(), Warning));
+		}
+	}
+
+	// Say where the referenced files that aren't in the changelist are, and how to pull them in.
+	if (Settings->bHintDependenciesOnSubmit)
+	{
+		TArray<FChangelistFile> Files;
+		for (const FSourceControlStateRef& FileState : State->GetFilesStates())
+		{
+			Files.Add(ChangeDescriptionGenerator::MakeFile(FileState));
+		}
+		const FString Name = State->GetDisplayText().ToString();
+		const TArray<FMissingDependency> Dependencies = ChangeDescriptionGenerator::FindMissingDependencies(
+			Files, Name, ChangeDescriptionGenerator::GetCachedChangelists(), true, false);
+
+		int32 Required = 0;
+		for (const FMissingDependency& Dependency : Dependencies)
+		{
+			if (!Dependency.bRequired)
+			{
+				continue;
+			}
+			++Required;
+			OutWarnings.Add(FText::Format(LOCTEXT("SubmitDependency", "{0} (referenced by {1}): {2}."),
+				FText::FromString(Dependency.File.GetListName(true)), FText::FromString(Dependency.ReferencedBy), Dependency.GetLocationText()));
+		}
+		if (Required > 0)
+		{
+			OutWarnings.Add(FText::Format(LOCTEXT("SubmitDependencyFix", "To submit, cancel and use Tools > Change Description Generator > Gather Missing Dependencies to pull {0} {0}|plural(one=it,other=them) into changelist {1}."),
+				FText::AsNumber(Required), FText::FromString(Name)));
+		}
 	}
 }
 

@@ -10,9 +10,10 @@ write.
    - or **leave it in default**.
 
    Files that arrive together (a save of several assets, for example) are asked about together. Files that arrive while
-   the window is open are added to it. **World Partition actors** (one file per actor) are listed by their actor label,
-   e.g. *BP_Door_12*, instead of their hashed file name, and grouped under their level with a checkbox for the whole
-   level. Large groups start collapsed.
+   the window is open are added to it. **World Partition actors** (one file per actor) show their actor label next to their
+   hashed file name, e.g. *58E3PLY8JFYHUCC81NRKQ2 (BP_Door_12)*, in the file list and in the *This Change* drop-down,
+   and are grouped under their level with a checkbox for the whole level. An actor that isn't loaded shows its class
+   instead; a deleted one shows *deleted actor*. Large groups start collapsed.
 
    The **most likely changelist is selected first**, with the reason shown under the picker: one that already has
    changes to the same level, then one with files from the same folder, then the one used last. Most of the time
@@ -57,6 +58,36 @@ changelist was clicked, so the window opens with a changelist picker, on the one
 It is an editor-only module (`Type: Editor`, loaded at `PostEngineInit`), written against UE 5.1+ APIs. It needs a
 source control provider that has changelists, such as **Perforce** or Unity Version Control. With Git or SVN, the
 smart description buttons still work, but there's nothing to sort.
+
+## Missing dependencies
+
+Submitting can fail with *"... is referenced and must also be added to revision control"*: an asset in the changelist
+references another asset that isn't submitted with it. The referenced asset was never marked for add, or it's
+marked for add in another changelist (often the default one). **Gather Missing Dependencies** finds those assets and
+pulls them in.
+
+It opens from *Tools > Change Description Generator*, from the status bar's source control menu, and from the right-click
+menu of the **View Changelists** window. Pick a changelist and it lists every project asset that changelist references
+(directly, or through another missing asset) that wouldn't be submitted with it:
+
+| Listed as | Checked | What *Add to Changelist* does |
+| --- | --- | --- |
+| *Not in source control* | yes | Marks it for add, then moves it in |
+| *Marked for add in changelist 1234* / *in the default changelist* | yes | Moves it in |
+| *Checked out in changelist 1234* | no (optional: the depot has a version) | Moves it in |
+| Soft references (with *Include Soft References*) | no | Moves it in, marking it for add first when needed |
+
+Each row shows the file (actors with their label), which asset of the changelist references it, and where it is now,
+so you can see what is being pulled in before anything changes. Engine and engine-plugin content is skipped.
+
+It also runs on its own:
+
+- **After the Change Description Generator window moves files** (or creates a changelist): if the changelist now
+  references assets that wouldn't be submitted with it, the window opens with them listed. When files were moved
+  automatically (auto-sort), a notification offers it instead. Turn this off with *Editor Preferences > Check
+  Dependencies After Move*.
+- **In the Submit dialog**: each missing asset gets a warning saying where it is, plus how to pull it in. The engine's
+  own error only says it's missing. Turn this off with *Project Settings > Hint Dependencies On Submit*.
 
 ## How the default changelist is caught
 
@@ -176,6 +207,7 @@ re-checked there.
 | Include Packaging Maps | on | Also list the packaged maps and the game default map. |
 | Tracker Patterns | see above | How tasks and bugs are recognized in URLs. |
 | Enable Path Rules / Path Rules | off / examples | See *Path rules*. |
+| Hint Dependencies On Submit | on | In the Submit dialog, say where each missing referenced asset is and how to pull it in. |
 | Check Descriptions, Check On Submit, Require Task Id, Task Id Pattern, Required Categories, Minimum Length, Warn If Template Unchanged | off, on, on, `PROJ-123` / `#123`, empty, 10, on | See *Description checks*. |
 | Jira Url / Jira Query / Jira Insert Format / Jira Max Issues | empty / my open issues / `{id} ` / 30 | See *Jira*. |
 
@@ -192,6 +224,8 @@ re-checked there.
 | Personal Categories | empty | Your own extra drop-down buttons. |
 | Max Recent Items | 25 | How many recent files, assets, levels and descriptions are kept. |
 | Ignore Path Rules | off | Ignore the project's path rules. |
+| Check Dependencies After Move | on | After files are moved, list the assets they reference that wouldn't be submitted with them. |
+| Include Soft References | off | Also list softly referenced assets when gathering dependencies (unchecked). |
 | Browser Access | Ask | `Ask` the first time, `Allowed` or `Off`. |
 | Browser History Days | 7 | How far back the history goes. |
 | Max Browser Tasks | 40 | How many tasks are listed. |
@@ -207,6 +241,8 @@ restarts.
 | --- | --- |
 | `ChangelistWatcher` | Notices files arriving in the default changelist, routes them (window, notification or auto-sort). |
 | `ChangelistOperations` | Wrappers for the source control changelist operations (list, refresh, create, move, edit), and World Partition actor names. |
+| `ChangelistDependencies` | Finds the assets a changelist references that wouldn't be submitted with it, and pulls them in. |
+| `SChangelistDependencies` | The Missing Dependencies window. |
 | `ChangelistRules` | Path rules, the likely-changelist guess, and the description checks. |
 | `ChangelistSubmitCheck` | Adds the description checks to the Submit dialog's validation. |
 | `JiraTaskSource` | Queries Jira for the user's issues. |

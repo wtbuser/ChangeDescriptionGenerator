@@ -2,7 +2,9 @@
 
 #include "ChangeDescriptionGeneratorSettings.h"
 #include "ChangelistOperations.h"
+#include "ChangelistDependencies.h"
 #include "ChangelistRules.h"
+#include "SChangelistDependencies.h"
 #include "SChangelistPrompt.h"
 #include "Editor.h"
 #include "Framework/Application/SlateApplication.h"
@@ -243,6 +245,146 @@ void FChangelistWatcher::HandleRefreshComplete(bool bSuccess, bool bBaseline)
 	{
 		Open->SetChangelists(LatestChangelists);
 	}
+
+	if (!PendingDependencyCheck.IsEmpty())
+	{
+		RunPendingDependencyCheck();
+	}
+}
+
+void FChangelistWatcher::RequestDependencyCheck(const FString& ChangelistName, bool bOpenWindow)
+{
+	if (ChangelistName.IsEmpty() || !GetDefault<UChangeDescriptionGeneratorSettings>()->bCheckDependenciesAfterMove)
+	{
+		return;
+	}
+	PendingDependencyCheck = ChangelistName;
+	bPendingDependencyWindow = bOpenWindow;
+	// A new changelist may not be in the refresh that is already running: try once more if it isn't.
+	PendingDependencyRetries = 1;
+	if (!bRefreshInFlight)
+	{
+		StartRefresh(false);
+	}
+}
+
+void FChangelistWatcher::RunPendingDependencyCheck()
+{
+	const FPendingChangelistInfo* Target = LatestChangelists.FindByPredicate([this](const FPendingChangelistInfo& Info)
+	{
+		return Info.Name == PendingDependencyCheck;
+	});
+	if (!Target)
+	{
+		if (PendingDependencyRetries-- > 0)
+		{
+			StartRefresh(false);
+		}
+		else
+		{
+			PendingDependencyCheck.Reset();
+		}
+		return;
+	}
+
+	const FString Name = PendingDependencyCheck;
+	const bool bOpenWindow = bPendingDependencyWindow;
+	PendingDependencyCheck.Reset();
+
+	const TArray<FMissingDependency> Dependencies = ChangeDescriptionGenerator::FindMissingDependencies(Target->Files, Name, LatestChangelists, true,
+		GetDefault<UChangeDescriptionGeneratorSettings>()->bIncludeSoftReferences);
+	int32 Required = 0;
+	for (const FMissingDependency& Dependency : Dependencies)
+	{
+		Required += Dependency.bRequired ? 1 : 0;
+	}
+	if (Required == 0)
+	{
+		return;
+	}
+
+	if (bOpenWindow)
+	{
+		ShowDependenciesWindow(Name, &Dependencies);
+		return;
+	}
+
+	// Auto-sorted files: don't pop a window, offer it.
+	TWeakPtr<FChangelistWatcher> WeakSelf = AsShared();
+	FNotificationInfo Info(FText::Format(LOCTEXT("DependenciesMissingToast", "Changelist {0} references {1} {1}|plural(one=file,other=files) that wouldn't be submitted with it."),
+		FText::FromString(Name), FText::AsNumber(Required)));
+	Info.ExpireDuration = 8.f;
+	Info.Hyperlink = FSimpleDelegate::CreateLambda([WeakSelf, Name]()
+	{
+		if (TSharedPtr<FChangelistWatcher> This = WeakSelf.Pin())
+		{
+			This->ShowDependenciesWindow(Name, nullptr);
+		}
+	});
+	Info.HyperlinkText = LOCTEXT("ReviewDependencies", "Review...");
+	FSlateNotificationManager::Get().AddNotification(Info);
+}
+
+void FChangelistWatcher::ShowDependenciesWindow(const FString& ChangelistName, const TArray<FMissingDependency>* Dependencies)
+{
+	// One at a time: replace an open one.
+	if (TSharedPtr<SChangelistDependencies> Open = DependenciesWindow.Pin())
+	{
+		if (TSharedPtr<SWindow> OpenWindow = Open->GetWindow())
+		{
+			OpenWindow->RequestDestroyWindow();
+		}
+	}
+
+	TWeakPtr<FChangelistWatcher> WeakSelf = AsShared();
+	DependenciesWindow = SChangelistDependencies::OpenWindow(SChangelistDependencies::FArguments()
+		.Changelists(LatestChangelists)
+		.TargetChangelist(ChangelistName)
+		.Dependencies(Dependencies ? *Dependencies : TArray<FMissingDependency>())
+		.HasDependencies(Dependencies != nullptr)
+		.OnPulled(FSimpleDelegate::CreateLambda([WeakSelf]()
+		{
+			if (TSharedPtr<FChangelistWatcher> This = WeakSelf.Pin())
+			{
+				if (!This->bRefreshInFlight)
+				{
+					This->StartRefresh(false);
+				}
+			}
+		})));
+}
+
+void FChangelistWatcher::OpenDependenciesWindow()
+{
+	if (!ChangeDescriptionGenerator::IsChangelistProviderReady())
+	{
+		ShowToast(LOCTEXT("NoChangelistProvider", "Connect to a source control provider that uses changelists (e.g. Perforce) first."), false);
+		return;
+	}
+
+	TWeakPtr<FChangelistWatcher> WeakSelf = AsShared();
+	ChangeDescriptionGenerator::RefreshChangelists([WeakSelf](bool bSuccess)
+	{
+		TSharedPtr<FChangelistWatcher> This = WeakSelf.Pin();
+		if (!This)
+		{
+			return;
+		}
+		This->LatestChangelists = ChangeDescriptionGenerator::GetCachedChangelists();
+		if (This->LatestChangelists.Num() == 0)
+		{
+			This->ShowToast(LOCTEXT("NoChangelists", "There is no pending changelist."), false);
+			return;
+		}
+		// The changelist used last, else the first numbered one, else the default one.
+		FString Target = This->LastTargetName;
+		if (!This->LatestChangelists.ContainsByPredicate([&Target](const FPendingChangelistInfo& Info) { return Info.Name == Target; }))
+		{
+			const FPendingChangelistInfo* Numbered = This->LatestChangelists.FindByPredicate([](const FPendingChangelistInfo& Info) { return !Info.bIsDefault; });
+			Target = Numbered ? Numbered->Name : This->LatestChangelists[0].Name;
+		}
+		This->ShowDependenciesWindow(Target, nullptr);
+	});
 }
 
 void FChangelistWatcher::RouteArrivedFiles()
@@ -313,6 +455,7 @@ bool FChangelistWatcher::MoveToAutoSortTarget(const TArray<FChangelistFile>& Fil
 	Info.ExpireDuration = 5.f;
 	Info.Hyperlink = FSimpleDelegate::CreateSP(this, &FChangelistWatcher::StopAutoSorting);
 	Info.HyperlinkText = LOCTEXT("StopAutoSort", "Stop auto-sorting");
+	RequestDependencyCheck(Target->Name, false);
 	if (TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
 	{
 		Notification->SetCompletionState(SNotificationItem::CS_Success);
@@ -449,7 +592,11 @@ void FChangelistWatcher::HandlePromptFinished(const FChangelistPromptResult& Res
 		}
 	}
 
-	// Pick up the new changelist and the files' new home.
+	// Pick up the new changelist and the files' new home, then look for what it references and is missing.
+	if (Result.bMoved)
+	{
+		RequestDependencyCheck(Result.TargetName, true);
+	}
 	if (!bRefreshInFlight)
 	{
 		StartRefresh(false);

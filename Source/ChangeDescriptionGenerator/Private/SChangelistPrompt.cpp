@@ -451,7 +451,7 @@ void SChangelistPrompt::RebuildTree()
 			{
 				return !A->File.bIsExternalActor;
 			}
-			return A->File.ShortName < B->File.ShortName;
+			return A->File.GetFriendlyName() < B->File.GetFriendlyName();
 		});
 	}
 
@@ -622,7 +622,8 @@ TSharedRef<ITableRow> SChangelistPrompt::GenerateFileRow(FFileItemPtr Item, cons
 		[
 			SNew(STextBlock)
 			// Inside a level group, the level name is already in the header.
-			.Text_Lambda([Item]() { return FText::FromString(Item->bInGroup && Item->File.bIsExternalActor ? Item->File.ShortName : Item->File.DisplayName); })
+			// Inside a level group the level is already in the header: "58E3PLY8JFYHUCC81NRKQ2 (BP_Door_12)".
+			.Text_Lambda([Item]() { return FText::FromString(Item->bInGroup ? Item->File.GetListName(false) : Item->File.DisplayName); })
 			.ToolTipText(FText::FromString(Item->File.PackageName.IsEmpty() ? Item->File.Filename : Item->File.PackageName + TEXT("\n") + Item->File.Filename))
 		]);
 	return Row;

@@ -2,9 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "ChangeDescriptionGeneratorTypes.h"
+#include "ChangelistDependencies.h"
 #include "Containers/Ticker.h"
 
 class ISourceControlProvider;
+class SChangelistDependencies;
 class SChangelistPrompt;
 class SNotificationItem;
 enum class EChangelistPromptMode : uint8;
@@ -31,6 +33,9 @@ public:
 
 	/** Opens the window to rewrite the description of a pending changelist. */
 	void OpenEditDescriptionWindow();
+
+	/** Opens the window listing the files a changelist references that wouldn't be submitted with it. */
+	void OpenDependenciesWindow();
 
 	bool HasAutoSortTarget() const { return AutoSortTarget.IsValid(); }
 	const FString& GetAutoSortTargetName() const { return AutoSortTargetName; }
@@ -59,6 +64,10 @@ private:
 	void OpenPrompt(EChangelistPromptMode Mode, const TArray<FChangelistFile>& Files, bool bFilesChecked,
 		const FString& PreferredName = FString(), const FString& PreferredReason = FString(), const FString& InitialDescription = FString());
 	void HandlePromptFinished(const FChangelistPromptResult& Result);
+	/** After files were moved: look for what the changelist references and is missing, once the refresh is done. */
+	void RequestDependencyCheck(const FString& ChangelistName, bool bOpenWindow);
+	void RunPendingDependencyCheck();
+	void ShowDependenciesWindow(const FString& ChangelistName, const TArray<FMissingDependency>* Dependencies);
 	void ShowToast(const FText& Text, bool bSuccess);
 
 	/** Files in any pending changelist, as of the last refresh (normalized full paths). */
@@ -84,6 +93,12 @@ private:
 	FString LastTargetName;
 
 	TWeakPtr<SChangelistPrompt> Prompt;
+	TWeakPtr<SChangelistDependencies> DependenciesWindow;
+
+	/** The changelist to check for missing dependencies at the end of the next refresh. */
+	FString PendingDependencyCheck;
+	bool bPendingDependencyWindow = false;
+	int32 PendingDependencyRetries = 0;
 
 	ISourceControlProvider* BoundProvider = nullptr;
 	FDelegateHandle StateChangedHandle;

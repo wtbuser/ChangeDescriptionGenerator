@@ -19,6 +19,20 @@ FString FChangelistFile::GetLevelName() const
 	return LevelPackageName.IsEmpty() ? FString() : FPackageName::GetShortName(LevelPackageName);
 }
 
+FString FChangelistFile::GetListName(bool bWithLevel) const
+{
+	if (!bIsExternalActor)
+	{
+		return ShortName;
+	}
+	const FString Level = GetLevelName();
+	if (bWithLevel && !Level.IsEmpty())
+	{
+		return FString::Printf(TEXT("%s (%s, %s)"), *ShortName, *ActorLabel, *Level);
+	}
+	return FString::Printf(TEXT("%s (%s)"), *ShortName, *ActorLabel);
+}
+
 FString FPendingChangelistInfo::GetLabel() const
 {
 	const FString FirstLine = ChangeDescriptionGenerator::FirstLine(Description, 70);
@@ -114,7 +128,15 @@ namespace ChangeDescriptionGenerator
 				{
 					return Label;
 				}
-				return Asset.AssetName.ToString();
+				// The object name of an actor that isn't loaded is often generated ("StaticMeshActor_UAID_0EE1..."):
+				// its class says more.
+				const FString AssetName = Asset.AssetName.ToString();
+				if (!AssetName.Contains(TEXT("_UAID_")) && AssetName.Len() <= 64)
+				{
+					return AssetName;
+				}
+				const FString ClassName = Asset.AssetClassPath.GetAssetName().ToString();
+				return ClassName.IsEmpty() ? AssetName : ClassName;
 			}
 		}
 		return FString();
@@ -146,18 +168,22 @@ namespace ChangeDescriptionGenerator
 			File.ShortName = FPackageName::GetShortName(PackageName);
 
 			FString LevelPackageName;
-			if (GetExternalPackageLevel(PackageName, LevelPackageName))
+			const bool bExternal = PackageName.Contains(TEXT("/__ExternalActors__/"), ESearchCase::IgnoreCase)
+				|| PackageName.Contains(TEXT("/__ExternalObjects__/"), ESearchCase::IgnoreCase);
+			if (bExternal)
 			{
 				File.bIsExternalActor = true;
-				File.LevelPackageName = LevelPackageName;
-				FString Label = FindExternalActorLabel(PackageName);
-				if (Label.IsEmpty())
+				if (GetExternalPackageLevel(PackageName, LevelPackageName))
 				{
-					// Deleted actors leave nothing to read the label from.
-					Label = FString::Printf(TEXT("Actor %s"), *File.ShortName.Left(8));
+					File.LevelPackageName = LevelPackageName;
 				}
-				File.ShortName = Label;
-				File.DisplayName = FString::Printf(TEXT("%s  (%s)"), *Label, *File.GetLevelName());
+				File.ActorLabel = FindExternalActorLabel(PackageName);
+				if (File.ActorLabel.IsEmpty())
+				{
+					// A deleted actor leaves nothing to read its label from.
+					File.ActorLabel = File.Kind == EChangelistFileKind::Deleted ? TEXT("deleted actor") : TEXT("actor not loaded");
+				}
+				File.DisplayName = File.GetListName(true);
 			}
 			else if (File.Filename.EndsWith(FPackageName::GetMapPackageExtension(), ESearchCase::IgnoreCase))
 			{

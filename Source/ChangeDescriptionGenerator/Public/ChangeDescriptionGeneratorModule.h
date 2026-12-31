@@ -31,6 +31,9 @@ public:
 	/** Opens the window to rewrite the description of a pending changelist with the smart buttons. */
 	void OpenEditDescriptionWindow();
 
+	/** Opens the window listing the files a changelist references that wouldn't be submitted with it. */
+	void OpenDependenciesWindow();
+
 	FChangelistSuggestions& GetSuggestions() const { return *Suggestions; }
 	TSharedRef<FBrowserTaskScanner> GetBrowserScanner() const { return BrowserScanner.ToSharedRef(); }
 	TSharedRef<FJiraTaskSource> GetJiraSource() const { return JiraSource.ToSharedRef(); }
