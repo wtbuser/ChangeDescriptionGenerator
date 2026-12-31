@@ -41,7 +41,7 @@ void SChangelistDescriptionEditor::Construct(const FArguments& InArgs)
 				.AutoWrapText(true)
 				.OnTextChanged_Lambda([this](const FText& NewText)
 				{
-					Warnings = ChangeDescriptionGenerator::CheckDescription(NewText.ToString());
+					UpdateWarnings();
 					OnTextChanged.ExecuteIfBound();
 				})
 			]
@@ -477,7 +477,19 @@ void SChangelistDescriptionEditor::SetDescription(const FString& Description)
 	{
 		TextBox->SetText(FText::FromString(Description));
 	}
-	Warnings = ChangeDescriptionGenerator::CheckDescription(Description);
+	UpdateWarnings();
+}
+
+void SChangelistDescriptionEditor::SetCheckPrefix(const FString& Prefix)
+{
+	CheckPrefix = Prefix.TrimEnd();
+	UpdateWarnings();
+}
+
+void SChangelistDescriptionEditor::UpdateWarnings()
+{
+	const FString Written = GetDescription();
+	Warnings = ChangeDescriptionGenerator::CheckDescription(CheckPrefix.IsEmpty() ? Written : CheckPrefix + TEXT("\n") + Written);
 }
 
 FString SChangelistDescriptionEditor::GetDescription() const

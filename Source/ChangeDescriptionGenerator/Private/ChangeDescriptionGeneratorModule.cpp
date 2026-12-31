@@ -2,11 +2,13 @@
 
 #include "AIActivity.h"
 #include "BrowserTaskScanner.h"
+#include "ChangeDescriptionGeneratorCommands.h"
 #include "ChangelistOperations.h"
 #include "ChangelistSubmitCheck.h"
 #include "ChangelistSuggestions.h"
 #include "ChangelistWatcher.h"
 #include "JiraTaskSource.h"
+#include "LevelEditor.h"
 #include "Misc/App.h"
 #include "Modules/ModuleManager.h"
 #include "Styling/AppStyle.h"
@@ -47,13 +49,48 @@ void FChangeDescriptionGeneratorModule::StartupModule()
 	SubmitCheck = MakeShared<FChangelistSubmitCheck>();
 	SubmitCheck->Initialize();
 
+	RegisterCommands();
 	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FChangeDescriptionGeneratorModule::RegisterMenus));
+}
+
+void FChangeDescriptionGeneratorModule::RegisterCommands()
+{
+	FChangeDescriptionGeneratorCommands::Register();
+	if (IsRunningCommandlet() || !FModuleManager::Get().ModuleExists(TEXT("LevelEditor")))
+	{
+		return;
+	}
+
+	const FChangeDescriptionGeneratorCommands& Commands = FChangeDescriptionGeneratorCommands::Get();
+	const FCanExecuteAction CanExecute = FCanExecuteAction::CreateLambda([]() { return ChangeDescriptionGenerator::IsChangelistProviderReady(); });
+
+	FLevelEditorModule& LevelEditor = FModuleManager::LoadModuleChecked<FLevelEditorModule>(TEXT("LevelEditor"));
+	CommandList = LevelEditor.GetGlobalLevelEditorActions();
+	CommandList->MapAction(Commands.EditDescription, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute);
+	CommandList->MapAction(Commands.NewChangelist, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenNewChangelistWindow), CanExecute);
+	CommandList->MapAction(Commands.SortDefault, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenSortDefaultChangelistWindow), CanExecute);
+	CommandList->MapAction(Commands.GatherDependencies, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute);
+}
+
+void FChangeDescriptionGeneratorModule::UnregisterCommands()
+{
+	if (CommandList.IsValid() && FChangeDescriptionGeneratorCommands::IsRegistered())
+	{
+		const FChangeDescriptionGeneratorCommands& Commands = FChangeDescriptionGeneratorCommands::Get();
+		CommandList->UnmapAction(Commands.EditDescription);
+		CommandList->UnmapAction(Commands.NewChangelist);
+		CommandList->UnmapAction(Commands.SortDefault);
+		CommandList->UnmapAction(Commands.GatherDependencies);
+	}
+	CommandList.Reset();
+	FChangeDescriptionGeneratorCommands::Unregister();
 }
 
 void FChangeDescriptionGeneratorModule::ShutdownModule()
 {
 	UToolMenus::UnRegisterStartupCallback(this);
 	UToolMenus::UnregisterOwner(this);
+	UnregisterCommands();
 
 	if (SubmitCheck)
 	{
@@ -117,26 +154,34 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 
 	auto AddEntries = [this, CanExecute, Icon](FToolMenuSection& Section)
 	{
-		Section.AddMenuEntry(
-			"ChangeDescriptionGeneratorNew",
-			LOCTEXT("NewChangelist", "New Changelist..."),
-			LOCTEXT("NewChangelistTooltip", "Write a new changelist with the smart description buttons, and move files from the default changelist into it."),
-			Icon,
-			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenNewChangelistWindow), CanExecute));
-
-		Section.AddMenuEntry(
-			"ChangeDescriptionGeneratorSort",
-			LOCTEXT("SortDefault", "Sort Default Changelist..."),
-			LOCTEXT("SortDefaultTooltip", "Move the files of the default changelist to an existing or a new changelist."),
-			Icon,
-			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenSortDefaultChangelistWindow), CanExecute));
-
-		Section.AddMenuEntry(
-			"ChangeDescriptionGeneratorEdit",
-			LOCTEXT("EditDescription", "Edit Changelist Description..."),
-			LOCTEXT("EditDescriptionTooltip", "Rewrite the description of a pending changelist with the smart description buttons."),
-			Icon,
-			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute));
+		const FChangeDescriptionGeneratorCommands& Commands = FChangeDescriptionGeneratorCommands::Get();
+		if (CommandList.IsValid())
+		{
+			// Through the command list, so the menu shows each shortcut.
+			Section.AddMenuEntryWithCommandList(Commands.NewChangelist, CommandList, TAttribute<FText>(), TAttribute<FText>(), Icon);
+			Section.AddMenuEntryWithCommandList(Commands.SortDefault, CommandList, TAttribute<FText>(), TAttribute<FText>(), Icon);
+			Section.AddMenuEntryWithCommandList(Commands.EditDescription, CommandList,
+				TAttribute<FText>::CreateLambda([this]()
+				{
+					const FString Last = Watcher ? Watcher->GetLastChangelistName() : FString();
+					return Last.IsEmpty()
+						? LOCTEXT("EditDescriptionMenu", "Edit Changelist Description...")
+						: FText::Format(LOCTEXT("EditDescriptionMenuLast", "Edit Changelist Description... ({0})"), FText::FromString(Last));
+				}),
+				TAttribute<FText>(), Icon);
+			Section.AddMenuEntryWithCommandList(Commands.GatherDependencies, CommandList, TAttribute<FText>(), TAttribute<FText>(), Icon);
+		}
+		else
+		{
+			Section.AddMenuEntry("ChangeDescriptionGeneratorNew", Commands.NewChangelist->GetLabel(), Commands.NewChangelist->GetDescription(), Icon,
+				FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenNewChangelistWindow), CanExecute));
+			Section.AddMenuEntry("ChangeDescriptionGeneratorSort", Commands.SortDefault->GetLabel(), Commands.SortDefault->GetDescription(), Icon,
+				FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenSortDefaultChangelistWindow), CanExecute));
+			Section.AddMenuEntry("ChangeDescriptionGeneratorEdit", Commands.EditDescription->GetLabel(), Commands.EditDescription->GetDescription(), Icon,
+				FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute));
+			Section.AddMenuEntry("ChangeDescriptionGeneratorDependencies", Commands.GatherDependencies->GetLabel(), Commands.GatherDependencies->GetDescription(), Icon,
+				FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute));
+		}
 
 		// For AI tools whose work can't be read from their logs (ChatGPT, claude.ai in a browser...).
 		Section.AddSubMenu(
@@ -179,13 +224,6 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 				FIsActionButtonVisible::CreateLambda([this]() { return AIActivityLog && AIActivityLog->IsManualSessionActive(); })));
 
 		Section.AddMenuEntry(
-			"ChangeDescriptionGeneratorDependencies",
-			LOCTEXT("GatherDependencies", "Gather Missing Dependencies..."),
-			LOCTEXT("GatherDependenciesTooltip", "List the assets a changelist references that wouldn't be submitted with it (not in source control, or in another changelist), and pull them in. Fixes \"is referenced and must also be added to revision control\" when submitting."),
-			Icon,
-			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute));
-
-		Section.AddMenuEntry(
 			"ChangeDescriptionGeneratorStopAutoSort",
 			TAttribute<FText>::CreateLambda([this]()
 			{
@@ -200,6 +238,23 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 				FIsActionChecked(),
 				FIsActionButtonVisible::CreateLambda([this]() { return Watcher && Watcher->HasAutoSortTarget(); })));
 	};
+
+	// A toolbar button in the level editor: every entry, one click away.
+	if (UToolMenu* Toolbar = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.User"))
+	{
+		FToolMenuSection& Section = Toolbar->FindOrAddSection("ChangeDescriptionGenerator");
+		Section.AddEntry(FToolMenuEntry::InitComboButton(
+			"ChangeDescriptionGeneratorToolbar",
+			FUIAction(),
+			FNewToolMenuDelegate::CreateLambda([AddEntries](UToolMenu* Menu)
+			{
+				FToolMenuSection& MenuSection = Menu->AddSection("Changelists", LOCTEXT("ToolbarSection", "Changelists"));
+				AddEntries(MenuSection);
+			}),
+			LOCTEXT("ToolbarLabel", "Changelists"),
+			LOCTEXT("ToolbarTooltip", "Change Description Generator: new changelist, sort the default changelist, edit a description (add to it or replace it), gather missing dependencies."),
+			Icon));
+	}
 
 	if (UToolMenu* ToolsMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.MainMenu.Tools"))
 	{

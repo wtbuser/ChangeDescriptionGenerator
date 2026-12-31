@@ -22,6 +22,7 @@ public class ChangeDescriptionGenerator : ModuleRules
 			"EngineSettings",        // UGameMapsSettings (default maps)
 			"HTTP",                  // Jira
 			"InputCore",
+			"LevelEditor",           // keyboard shortcuts in the level editor
 			"Json",
 			"Slate",
 			"SlateCore",

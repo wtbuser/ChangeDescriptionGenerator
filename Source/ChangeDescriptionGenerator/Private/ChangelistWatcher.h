@@ -31,11 +31,14 @@ public:
 	/** Opens the window for every file currently in the default changelist. */
 	void OpenSortDefaultChangelistWindow();
 
-	/** Opens the window to rewrite the description of a pending changelist. */
-	void OpenEditDescriptionWindow();
+	/** Opens the window to add to (or rewrite) the description of a pending changelist: the one used last, or ChangelistName. */
+	void OpenEditDescriptionWindow(const FString& ChangelistName = FString());
 
 	/** Opens the window listing the files a changelist references that wouldn't be submitted with it. */
 	void OpenDependenciesWindow();
+
+	/** The changelist used last (moved to, created, or edited), which the Edit window opens on. */
+	const FString& GetLastChangelistName() const { return LastTargetName; }
 
 	bool HasAutoSortTarget() const { return AutoSortTarget.IsValid(); }
 	const FString& GetAutoSortTargetName() const { return AutoSortTargetName; }
@@ -69,6 +72,8 @@ private:
 	void RunPendingDependencyCheck();
 	void ShowDependenciesWindow(const FString& ChangelistName, const TArray<FMissingDependency>* Dependencies);
 	void ShowToast(const FText& Text, bool bSuccess);
+	/** A toast with an "Edit Description..." link that reopens the editor on that changelist. */
+	void ShowToastWithEditLink(const FText& Text, const FString& ChangelistName);
 
 	/** Files in any pending changelist, as of the last refresh (normalized full paths). */
 	TSet<FString> KnownFiles;

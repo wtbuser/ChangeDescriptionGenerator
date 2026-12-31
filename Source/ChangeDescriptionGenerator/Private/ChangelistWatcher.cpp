@@ -575,7 +575,7 @@ void FChangelistWatcher::HandlePromptFinished(const FChangelistPromptResult& Res
 	if (Result.bEdited)
 	{
 		LastTargetName = Result.TargetName;
-		ShowToast(FText::Format(LOCTEXT("DescriptionSaved", "Description of changelist {0} saved."), FText::FromString(Result.TargetName)), true);
+		ShowToastWithEditLink(FText::Format(LOCTEXT("DescriptionSaved", "Description of changelist {0} saved."), FText::FromString(Result.TargetName)), Result.TargetName);
 	}
 	else if (Result.bMoved)
 	{
@@ -588,7 +588,7 @@ void FChangelistWatcher::HandlePromptFinished(const FChangelistPromptResult& Res
 		}
 		else
 		{
-			ShowToast(FText::Format(LOCTEXT("Moved", "Changelist {0} updated."), FText::FromString(Result.TargetName)), true);
+			ShowToastWithEditLink(FText::Format(LOCTEXT("Moved", "Changelist {0} updated."), FText::FromString(Result.TargetName)), Result.TargetName);
 		}
 	}
 
@@ -666,8 +666,12 @@ void FChangelistWatcher::OpenSortDefaultChangelistWindow()
 	});
 }
 
-void FChangelistWatcher::OpenEditDescriptionWindow()
+void FChangelistWatcher::OpenEditDescriptionWindow(const FString& ChangelistName)
 {
+	if (!ChangelistName.IsEmpty())
+	{
+		LastTargetName = ChangelistName;
+	}
 	if (!ChangeDescriptionGenerator::IsChangelistProviderReady())
 	{
 		ShowToast(LOCTEXT("NoChangelistProvider", "Connect to a source control provider that uses changelists (e.g. Perforce) first."), false);
@@ -697,6 +701,29 @@ void FChangelistWatcher::StopAutoSorting()
 {
 	AutoSortTarget.Reset();
 	AutoSortTargetName.Reset();
+}
+
+void FChangelistWatcher::ShowToastWithEditLink(const FText& Text, const FString& ChangelistName)
+{
+	if (!FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	TWeakPtr<FChangelistWatcher> WeakSelf = AsShared();
+	FNotificationInfo Info(Text);
+	Info.ExpireDuration = 6.f;
+	Info.Hyperlink = FSimpleDelegate::CreateLambda([WeakSelf, ChangelistName]()
+	{
+		if (TSharedPtr<FChangelistWatcher> This = WeakSelf.Pin())
+		{
+			This->OpenEditDescriptionWindow(ChangelistName);
+		}
+	});
+	Info.HyperlinkText = LOCTEXT("EditDescriptionLink", "Edit Description...");
+	if (TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
+	{
+		Notification->SetCompletionState(SNotificationItem::CS_Success);
+	}
 }
 
 void FChangelistWatcher::ShowToast(const FText& Text, bool bSuccess)

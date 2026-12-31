@@ -41,12 +41,34 @@ write.
    Department, Bug Status, Change Type and Tags are **plain lists you edit**. You can rename them, delete them or add
    more. Each list has its own insert format, like `[{0}] ` or `{0}: `. Long drop-downs can be searched by typing.
 
-You can also open the window yourself: *Tools > Change Description Generator > New Changelist...* writes a new changelist and
-can take files from the default changelist. *Sort Default Changelist...* sorts whatever is in the default changelist
-now. **Edit Changelist Description...** rewrites the description of a pending changelist with the same smart
-buttons. These entries are also in the source control menu of the status bar, and *Edit Description* and *New
-Changelist* are in the right-click menu of the **View Changelists** window. That menu doesn't tell plugins which
-changelist was clicked, so the window opens with a changelist picker, on the one you used last.
+## Opening it again
+
+The window opens by itself when files land in the default changelist, but every part of it can be reopened at any
+time, for instance to add to a changelist you already made:
+
+| Action | What it does | Shortcut |
+| --- | --- | --- |
+| **New Changelist...** | Write a new changelist, and move files from the default changelist into it. | Ctrl+Shift+Alt+N |
+| **Sort Default Changelist...** | Move whatever is in the default changelist now to an existing or a new changelist. | Ctrl+Shift+Alt+D |
+| **Edit Changelist Description...** | Reopen the description editor, smart buttons included, on the changelist you used last (its number is in the menu entry), or pick another. | Ctrl+Shift+Alt+E |
+| **Gather Missing Dependencies...** | See *Missing dependencies*. | none |
+
+They are in the **Changelists** button of the level editor toolbar, in *Tools > Change Description Generator*, and in
+the source control menu of the status bar. *Edit Description*, *New Changelist* and *Gather Missing Dependencies* are
+also in the right-click menu of the **View Changelists** window (which doesn't tell plugins which changelist was
+clicked, so the window opens with a changelist picker). Shortcuts can be changed in *Editor Preferences > Keyboard
+Shortcuts > Change Description Generator*. After the window moves files or saves a description, its notification also
+has an **Edit Description...** link that reopens it on that changelist.
+
+The Edit window has two modes:
+
+- **Add to the description** (the default): the current description is shown above, read-only, and what you write
+  (smart buttons included) is appended to it on a new line. Picking another changelist keeps what you wrote.
+- **Replace the description**: the whole description is loaded in the box, and what is there when you save replaces it.
+
+Switching to *Replace* loads the current description with your addition already at its end; switching back to *Add to*
+keeps only the part after the current description. Description checks, when on, run on the description as it will
+be once saved.
 
 ## Installing
 

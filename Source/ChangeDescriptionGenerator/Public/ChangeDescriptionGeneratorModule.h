@@ -44,6 +44,11 @@ public:
 
 private:
 	void RegisterMenus();
+	void RegisterCommands();
+	void UnregisterCommands();
+
+	/** The level editor's global actions, where the shortcuts are mapped. */
+	TSharedPtr<class FUICommandList> CommandList;
 
 	TUniquePtr<FChangelistSuggestions> Suggestions;
 	TSharedPtr<FBrowserTaskScanner> BrowserScanner;

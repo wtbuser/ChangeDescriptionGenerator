@@ -14,6 +14,7 @@
 #include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
@@ -64,7 +65,8 @@ void SChangelistPrompt::Construct(const FArguments& InArgs)
 	FString InitialDescription = InArgs._InitialDescription;
 	if (bEditing)
 	{
-		InitialDescription = SelectedChangelist.IsValid() ? SelectedChangelist->Description : FString();
+		// "Add to" (the default) starts empty: what is written is appended to the current description.
+		InitialDescription = EditMode == EEditMode::Replace && SelectedChangelist.IsValid() ? SelectedChangelist->Description : FString();
 		LoadedChangelistName = SelectedChangelist.IsValid() ? SelectedChangelist->Name : FString();
 	}
 	else if (InitialDescription.IsEmpty())
@@ -180,6 +182,80 @@ void SChangelistPrompt::Construct(const FArguments& InArgs)
 			.FillWidth(1.f)
 			[
 				MakeChangelistCombo()
+			]
+		];
+
+		// Add to, or replace, the current description.
+		auto MakeEditModeRadio = [this](EEditMode InMode, const FText& Label, const FText& Tooltip) -> TSharedRef<SWidget>
+		{
+			return SNew(SCheckBox)
+				.Style(&FAppStyle::Get().GetWidgetStyle<FCheckBoxStyle>("RadioButton"))
+				.IsChecked_Lambda([this, InMode]() { return EditMode == InMode ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+				.OnCheckStateChanged_Lambda([this, InMode](ECheckBoxState) { SetEditMode(InMode); })
+				.ToolTipText(Tooltip)
+				[
+					SNew(STextBlock)
+					.Text(Label)
+				];
+		};
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 6.f, 0.f, 2.f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.Padding(0.f, 0.f, 16.f, 0.f)
+			[
+				MakeEditModeRadio(EEditMode::AddTo, LOCTEXT("EditAddTo", "Add to the description"),
+					LOCTEXT("EditAddToTooltip", "Keep the current description and append what you write below, on a new line."))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			[
+				MakeEditModeRadio(EEditMode::Replace, LOCTEXT("EditReplace", "Replace the description"),
+					LOCTEXT("EditReplaceTooltip", "Edit the whole description: it is loaded below, and what is there when you save replaces it."))
+			]
+		];
+
+		// The current description, for reference while adding to it.
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 4.f, 0.f, 0.f)
+		[
+			SNew(SVerticalBox)
+			.Visibility_Lambda([this]() { return EditMode == EEditMode::AddTo ? EVisibility::Visible : EVisibility::Collapsed; })
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("CurrentDescription", "Current description (what you write below is added after it):"))
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 2.f, 0.f, 0.f)
+			[
+				SNew(SBox)
+				.MaxDesiredHeight(110.f)
+				[
+					SNew(SBorder)
+					.BorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
+					.Padding(6.f)
+					[
+						SNew(SScrollBox)
+						+ SScrollBox::Slot()
+						[
+							SNew(STextBlock)
+							.Text_Lambda([this]()
+							{
+								const FString Current = GetSelectedDescription();
+								return Current.IsEmpty() ? LOCTEXT("NoCurrentDescription", "(empty)") : FText::FromString(Current);
+							})
+							.AutoWrapText(true)
+						]
+					]
+				]
 			]
 		];
 	}
@@ -301,6 +377,12 @@ void SChangelistPrompt::Construct(const FArguments& InArgs)
 			.OnClicked(this, &SChangelistPrompt::OnLeave)
 		]
 	];
+
+	if (bEditing && EditMode == EEditMode::AddTo && DescriptionEditor.IsValid())
+	{
+		// Check the description as it will be once the addition is appended.
+		DescriptionEditor->SetCheckPrefix(GetSelectedDescription());
+	}
 
 	ChildSlot
 	[
@@ -679,11 +761,19 @@ void SChangelistPrompt::HandleChangelistSelected(FChangelistPtr Item, ESelectInf
 
 	if (Mode == EChangelistPromptMode::EditDescription)
 	{
-		// Load the picked changelist's description, but don't throw away edits when the list is merely refreshed.
+		// Replace: load the picked changelist's description, but don't throw away edits when the list is merely refreshed.
+		// Add to: what is written stays, and goes to whichever changelist is picked.
 		if (Item->Name != LoadedChangelistName && DescriptionEditor.IsValid())
 		{
 			LoadedChangelistName = Item->Name;
-			DescriptionEditor->SetDescription(Item->Description);
+			if (EditMode == EEditMode::Replace)
+			{
+				DescriptionEditor->SetDescription(Item->Description);
+			}
+		}
+		if (DescriptionEditor.IsValid())
+		{
+			DescriptionEditor->SetCheckPrefix(EditMode == EEditMode::AddTo ? Item->Description : FString());
 		}
 	}
 	else if (SelectInfo != ESelectInfo::Direct)
@@ -765,7 +855,7 @@ FText SChangelistPrompt::GetConfirmText() const
 {
 	if (Mode == EChangelistPromptMode::EditDescription)
 	{
-		return LOCTEXT("SaveDescription", "Save Description");
+		return EditMode == EEditMode::AddTo ? LOCTEXT("AddToDescription", "Add to Description") : LOCTEXT("SaveDescription", "Save Description");
 	}
 	switch (Target)
 	{
@@ -813,12 +903,15 @@ FReply SChangelistPrompt::OnConfirm()
 
 	if (Mode == EChangelistPromptMode::EditDescription)
 	{
-		const FString Description = DescriptionEditor->GetDescription().TrimStartAndEnd();
-		if (!SelectedChangelist.IsValid() || Description.IsEmpty())
+		const FString Written = DescriptionEditor->GetDescription().TrimStartAndEnd();
+		if (!SelectedChangelist.IsValid() || Written.IsEmpty())
 		{
-			ErrorText = LOCTEXT("EditNeedsDescription", "Pick a changelist and write a description.");
+			ErrorText = EditMode == EEditMode::AddTo
+				? LOCTEXT("EditNeedsAddition", "Pick a changelist and write what to add.")
+				: LOCTEXT("EditNeedsDescription", "Pick a changelist and write a description.");
 			return FReply::Handled();
 		}
+		const FString Description = EditMode == EEditMode::AddTo ? AppendDescription(SelectedChangelist->Description, Written) : Written;
 		if (!ChangeDescriptionGenerator::EditDescription(SelectedChangelist->Changelist, Description, Error))
 		{
 			ErrorText = Error;
@@ -903,6 +996,52 @@ void SChangelistPrompt::Finish(const FChangelistPromptResult& Result, bool bClos
 			PinnedWindow->RequestDestroyWindow();
 		}
 	}
+}
+
+void SChangelistPrompt::SetEditMode(EEditMode NewMode)
+{
+	if (EditMode == NewMode || !DescriptionEditor.IsValid())
+	{
+		EditMode = NewMode;
+		return;
+	}
+	EditMode = NewMode;
+
+	const FString Current = GetSelectedDescription();
+	const FString Written = DescriptionEditor->GetDescription();
+	if (NewMode == EEditMode::Replace)
+	{
+		// Load the whole description, with what was written so far already appended.
+		DescriptionEditor->SetDescription(AppendDescription(Current, Written));
+		DescriptionEditor->SetCheckPrefix(FString());
+	}
+	else
+	{
+		// Back to adding: keep only what comes after the current description, if it is still there.
+		const FString TrimmedCurrent = Current.TrimEnd();
+		const FString Addition = !TrimmedCurrent.IsEmpty() && Written.StartsWith(TrimmedCurrent)
+			? Written.RightChop(TrimmedCurrent.Len()).TrimStartAndEnd()
+			: (TrimmedCurrent.IsEmpty() ? Written : FString());
+		DescriptionEditor->SetDescription(Addition);
+		DescriptionEditor->SetCheckPrefix(Current);
+	}
+	DescriptionEditor->FocusTextBox();
+}
+
+FString SChangelistPrompt::AppendDescription(const FString& Current, const FString& Added)
+{
+	const FString Base = Current.TrimEnd();
+	const FString Addition = Added.TrimStartAndEnd();
+	if (Addition.IsEmpty())
+	{
+		return Base;
+	}
+	return Base.IsEmpty() ? Addition : Base + TEXT("\n") + Addition;
+}
+
+FString SChangelistPrompt::GetSelectedDescription() const
+{
+	return SelectedChangelist.IsValid() ? SelectedChangelist->Description : FString();
 }
 
 void SChangelistPrompt::SetAllChecked(bool bChecked)

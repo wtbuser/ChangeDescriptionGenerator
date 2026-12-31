@@ -67,6 +67,13 @@ public:
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 
 private:
+	/** Edit mode: append to the current description, or rewrite it. */
+	enum class EEditMode : uint8
+	{
+		AddTo,
+		Replace,
+	};
+
 	enum class ETarget : uint8
 	{
 		Existing,
@@ -108,6 +115,10 @@ private:
 	FReply OnLeave();
 	void Finish(const FChangelistPromptResult& Result, bool bCloseWindow);
 	void SetAllChecked(bool bChecked);
+	void SetEditMode(EEditMode NewMode);
+	/** The current description with Added appended on a new line. */
+	static FString AppendDescription(const FString& Current, const FString& Added);
+	FString GetSelectedDescription() const;
 
 	EChangelistPromptMode Mode = EChangelistPromptMode::SortFiles;
 	ETarget Target = ETarget::New;
@@ -118,6 +129,7 @@ private:
 	FString PreferredReason;
 	/** Edit mode: the changelist whose description is in the editor. */
 	FString LoadedChangelistName;
+	EEditMode EditMode = EEditMode::AddTo;
 
 	/** Every file, flat. */
 	TArray<FFileItemPtr> FileItems;

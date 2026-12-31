@@ -29,6 +29,8 @@ public:
 
 	FString GetDescription() const;
 	void SetDescription(const FString& Description);
+	/** Text that goes before what is written here (adding to an existing description): checks run on both together. */
+	void SetCheckPrefix(const FString& Prefix);
 	/** The description check warnings for the current text. */
 	const TArray<FText>& GetWarnings() const { return Warnings; }
 	void FocusTextBox();
@@ -54,6 +56,8 @@ private:
 	TSharedPtr<SWrapBox> Buttons;
 	TArray<FButton> ButtonInfos;
 	TArray<FText> Warnings;
+	FString CheckPrefix;
+	void UpdateWarnings();
 	FGetFiles OnGetFiles;
 	FSimpleDelegate OnTextChanged;
 };
