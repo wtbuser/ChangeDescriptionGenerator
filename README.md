@@ -25,6 +25,7 @@ write.
 
    | Button | Lists |
    | --- | --- |
+   | **Auto** | No list: one click drafts the whole description. See *Auto* below. |
    | **This Change** | A one-line summary of the checked files (*"Updated SM_Rock, T_Rock_D. Added BP_Door. Arena: 12 actors edited, 2 added."*), the full file list, or any one file. |
    | **Tasks & Bugs** | Your **Jira issues** (when set up, see below), then tasks and bugs from your browser's **open tabs** and **recent history**: Jira, Azure DevOps, GitHub, GitLab, Linear, YouTrack, ShotGrid. You can add your own tracker. |
    | **AI Changes** | What AI tools did in this project: **Claude Code** and **Codex** sessions (what was asked, the code files edited, the assets touched through MCP tools), **notes agents left**, and **AI sessions you marked** for tools like ChatGPT. Sessions that touched the files being described come first. See *AI changes* below. |
@@ -40,6 +41,34 @@ write.
 
    Department, Bug Status, Change Type and Tags are **plain lists you edit**. You can rename them, delete them or add
    more. Each list has its own insert format, like `[{0}] ` or `{0}: `. Long drop-downs can be searched by typing.
+
+## Auto
+
+**Auto** drafts a description of what matters most in the changelist, for you to edit before saving:
+
+```
+[Level Design] PROJ-123 Arena: moved 12 actors, added BP_Door_12.
+Added BP_Door (+1 mesh, 1 material, 2 textures). Updated SM_Rock.
+AI-assisted (Claude Code): Add a door to Arena
+```
+
+It follows fixed rules, runs on your machine, and sends nothing anywhere:
+
+- **The most important change goes on the first line.** Levels, Blueprints and code rank above meshes and materials,
+  which rank above textures. Adds, moves and deletes rank above edits of the same kind.
+- **Supporting assets are counted, not listed.** A texture used by a material used by a Blueprint of the same
+  changelist is folded into the Blueprint. Large batches read as *"Updated 24 textures in Props/Rocks"*.
+- **Moves are recognized**: an added asset plus a deleted one (or a redirector) with the same name.
+- **What you did comes from the undo history** (*"moved 12 actors"*, *"BP_Door (add Variable)"*), so it only covers
+  the current editor session. Undone edits don't count. Without history it just says *edited* or *updated*.
+- **A department, a task or an AI session is only added when it's clear.** The path rules' prefix wins over a guessed
+  department, and a department must be in the project's list. A task must share words with the changed files, more than
+  any other task does. An AI session must have edited one of the files. Turn AI lines off with *Project Settings >
+  Auto Include AI Sessions*.
+
+It says what changed, rarely why: add that yourself. Your text is never replaced. The draft goes after it, and
+clicking Auto again updates the draft unless you edited it. Tasks and AI sessions come from the same sources as their
+own buttons, with the same permissions.
 
 ## Opening it again
 
@@ -95,7 +124,7 @@ menu of the **View Changelists** window. Pick a changelist and it lists every pr
 
 | Listed as | Checked | What *Add to Changelist* does |
 | --- | --- | --- |
-| *Not in source control* | yes | Marks it for add, then moves it in |
+| *Not in source control* (the **?** in the Content Browser) | yes | Marks it for add, then moves it in |
 | *Marked for add in changelist 1234* / *in the default changelist* | yes | Moves it in |
 | *Checked out in changelist 1234* | no (optional: the depot has a version) | Moves it in |
 | Soft references (with *Include Soft References*) | no | Moves it in, marking it for add first when needed |
@@ -306,6 +335,7 @@ re-checked there.
 | Hint Dependencies On Submit | on | In the Submit dialog, say where each missing referenced asset is and how to pull it in. |
 | Check Descriptions, Check On Submit, Require Task Id, Task Id Pattern, Required Categories, Minimum Length, Warn If Template Unchanged | off, on, on, `PROJ-123` / `#123`, empty, 10, on | See *Description checks*. |
 | Jira Url / Jira Query / Jira Insert Format / Jira Max Issues | empty / my open issues / `{id} ` / 30 | See *Jira*. |
+| Auto Include AI Sessions | on | Let *Auto* add a line for the AI sessions that worked on the files. |
 | AI Insert Format | `AI-assisted ({agent}): {title} ` | What *AI Changes* inserts. See *AI changes*. |
 
 **Editor Preferences > Plugins > Change Description Generator** (per user):
@@ -342,6 +372,7 @@ restarts.
 | --- | --- |
 | `ChangelistWatcher` | Notices files arriving in the default changelist, routes them (window, notification or auto-sort). |
 | `ChangelistOperations` | Wrappers for the source control changelist operations (list, refresh, create, move, edit), and World Partition actor names. |
+| `ChangelistAutoDescription` | The rules behind the *Auto* button. |
 | `ChangelistDependencies` | Finds the assets a changelist references that wouldn't be submitted with it, and pulls them in. |
 | `SChangelistDependencies` | The Missing Dependencies window. |
 | `ChangelistRules` | Path rules, the likely-changelist guess, and the description checks. |
@@ -354,3 +385,7 @@ restarts.
 | `ChangelistSuggestions` | Records recent saves, opened assets and levels, and turns everything into suggestions. |
 | `BrowserTaskScanner` | Reads browser sessions and history on a worker thread and matches the tracker patterns. |
 | `ChangeDescriptionGeneratorSettings` | Project and user settings. |
+
+## Tests
+
+`Automation RunTests ChangeDescriptionGenerator` in the editor console, or *Tools > Test Automation*.

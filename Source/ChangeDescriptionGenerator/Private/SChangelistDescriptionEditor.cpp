@@ -4,6 +4,7 @@
 #include "BrowserTaskScanner.h"
 #include "ChangeDescriptionGeneratorModule.h"
 #include "ChangeDescriptionGeneratorSettings.h"
+#include "ChangelistAutoDescription.h"
 #include "ChangelistRules.h"
 #include "ChangelistSuggestions.h"
 #include "JiraTaskSource.h"
@@ -11,6 +12,7 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/Layout/SBox.h"
@@ -41,6 +43,7 @@ void SChangelistDescriptionEditor::Construct(const FArguments& InArgs)
 				.AutoWrapText(true)
 				.OnTextChanged_Lambda([this](const FText& NewText)
 				{
+					AutoStatus = FText::GetEmpty();
 					UpdateWarnings();
 					OnTextChanged.ExecuteIfBound();
 				})
@@ -61,6 +64,17 @@ void SChangelistDescriptionEditor::Construct(const FArguments& InArgs)
 
 		+ SVerticalBox::Slot()
 		.AutoHeight()
+		.Padding(0.f, 2.f, 0.f, 0.f)
+		[
+			SNew(STextBlock)
+			.Text_Lambda([this]() { return AutoStatus; })
+			.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+			.AutoWrapText(true)
+			.Visibility_Lambda([this]() { return AutoStatus.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
+		]
+
+		+ SVerticalBox::Slot()
+		.AutoHeight()
 		.Padding(0.f, 4.f, 0.f, 0.f)
 		[
 			SAssignNew(Buttons, SWrapBox)
@@ -76,6 +90,34 @@ void SChangelistDescriptionEditor::Construct(const FArguments& InArgs)
 
 	// Warm up the browser scan so the results are ready when the button is clicked (only once the user allowed it).
 	Scanner->RequestScan();
+
+	Buttons->AddSlot()
+	.Padding(2.f)
+	[
+		SNew(SButton)
+		.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+		.ToolTipText(LOCTEXT("AutoTooltip", "Draft a description of what matters most in this change: levels, Blueprints and code first, with the assets they use counted rather than listed. Adds the department, the task and the AI sessions when they are clear, and leaves them out otherwise. Your own text is kept. Click again to update the draft. Nothing leaves this machine."))
+		.OnClicked(this, &SChangelistDescriptionEditor::HandleAutoClicked)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(0.f, 0.f, 4.f, 0.f)
+			[
+				SNew(SImage)
+				.Image(FAppStyle::GetBrush("Icons.Star"))
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("Auto", "Auto"))
+			]
+		]
+	];
 
 	AddButton(LOCTEXT("ThisChange", "This Change"),
 		LOCTEXT("ThisChangeTooltip", "A summary of the files in this changelist, the file list, or any one of the files."),
@@ -469,6 +511,46 @@ void SChangelistDescriptionEditor::InsertSuggestion(FChangelistSuggestion Sugges
 		TextBox->InsertTextAtCursor(FText::FromString(Text));
 		FocusTextBox();
 	}
+}
+
+FReply SChangelistDescriptionEditor::HandleAutoClicked()
+{
+	const TArray<FChangelistFile> Files = OnGetFiles.IsBound() ? OnGetFiles.Execute() : TArray<FChangelistFile>();
+	const FString Written = GetDescription();
+	// The previous draft is about to be replaced: what it says doesn't count as already written.
+	const FString Own = ChangeDescriptionGenerator::RemoveDraft(Written, LastAutoDraft);
+	const FString Draft = ChangeDescriptionGenerator::DraftDescription(
+		ChangeDescriptionGenerator::GatherAutoInput(Files, CheckPrefix.IsEmpty() ? Own : CheckPrefix + TEXT("\n") + Own));
+	if (Draft.IsEmpty() || !TextBox.IsValid())
+	{
+		AutoStatus = LOCTEXT("AutoNoFiles", "Auto: there are no files to describe.");
+		return FReply::Handled();
+	}
+
+	const FString Current = Written.Replace(TEXT("\r\n"), TEXT("\n"));
+	const FString Merged = ChangeDescriptionGenerator::MergeDraft(Written, LastAutoDraft, Draft);
+	if (Merged.StartsWith(Current, ESearchCase::CaseSensitive))
+	{
+		// Typed at the end rather than set, so Ctrl+Z takes it back.
+		if (Merged.Len() > Current.Len())
+		{
+			TextBox->GoTo(ETextLocation::EndOfDocument);
+			TextBox->InsertTextAtCursor(FText::FromString(Merged.Mid(Current.Len())));
+		}
+	}
+	else
+	{
+		TextBox->SetText(FText::FromString(Merged));
+	}
+	LastAutoDraft = Draft;
+	UpdateWarnings();
+	FocusTextBox();
+
+	FChangeDescriptionGeneratorModule& Module = FChangeDescriptionGeneratorModule::Get();
+	AutoStatus = Module.GetBrowserScanner()->IsScanning() || Module.GetJiraSource()->IsLoading() || Module.GetAIScanner()->IsScanning()
+		? LOCTEXT("AutoStillLoading", "Tasks or AI sessions are still loading. Click Auto again in a moment to include them.")
+		: FText::GetEmpty();
+	return FReply::Handled();
 }
 
 void SChangelistDescriptionEditor::SetDescription(const FString& Description)

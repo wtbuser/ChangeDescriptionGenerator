@@ -1,5 +1,7 @@
 #include "ChangelistWatcher.h"
 
+#include "AIActivity.h"
+#include "ChangeDescriptionGeneratorModule.h"
 #include "ChangeDescriptionGeneratorSettings.h"
 #include "ChangelistOperations.h"
 #include "ChangelistDependencies.h"
@@ -11,6 +13,7 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlProvider.h"
+#include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SWindow.h"
@@ -146,6 +149,11 @@ bool FChangelistWatcher::HasUnknownPendingFiles()
 		const FSourceControlStatePtr State = Provider.GetState(*It, EStateCacheUsage::Use);
 		if (State.IsValid() && !State->IsUnknown() && !ChangeDescriptionGenerator::IsPending(*State))
 		{
+			FString PackageName;
+			if (FPackageName::TryConvertFilenameToLongPackageName(*It, PackageName))
+			{
+				FChangeDescriptionGeneratorModule::Get().GetAIActivityLog()->ForgetPackageEdits(PackageName);
+			}
 			It.RemoveCurrent();
 		}
 	}

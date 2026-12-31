@@ -36,6 +36,9 @@ public:
 	void FocusTextBox();
 
 private:
+	/** Drafts a description from the files, tasks and AI sessions, and adds it to what is written. */
+	FReply HandleAutoClicked();
+
 	using FGetSuggestions = TFunction<TArray<FChangelistSuggestion>()>;
 	using FAddEntries = TFunction<void(FMenuBuilder&)>;
 
@@ -57,6 +60,10 @@ private:
 	TArray<FButton> ButtonInfos;
 	TArray<FText> Warnings;
 	FString CheckPrefix;
+	/** The last draft the Auto button wrote, replaced by the next one unless it was edited. */
+	FString LastAutoDraft;
+	/** Why Auto wrote nothing, or what it couldn't use yet. */
+	FText AutoStatus;
 	void UpdateWarnings();
 	FGetFiles OnGetFiles;
 	FSimpleDelegate OnTextChanged;

@@ -22,6 +22,8 @@ namespace AIActivityPrivate
 {
 	/** Kept in memory at most. Older entries are dropped. */
 	static constexpr int32 MaxEvents = 4000;
+	/** One entry per package and transaction: moving a thousand World Partition actors adds a thousand. */
+	static constexpr int32 MaxPackageEdits = 20000;
 	/** Session logs bigger than this are skipped (a Claude Code session is usually well under 10 MB). */
 	static constexpr int64 MaxLogFileSize = 64 * 1024 * 1024;
 	/** Editor activity this long after a session's last message still counts as part of it (saves come last). */
@@ -616,6 +618,8 @@ namespace AIActivityPrivate
 		TArray<FString> ChangedDuring;
 		FString Edits;
 		int32 TouchedChangelistFiles = 0;
+		/** Without the files that only changed on disk meanwhile. */
+		int32 EditedChangelistFiles = 0;
 	};
 
 	static FDescribedSession DescribeSession(const FAISession& Session, const TArray<FChangelistFile>& ChangelistFiles, const FAIActivityLog& Log)
@@ -687,12 +691,13 @@ namespace AIActivityPrivate
 		for (const FChangelistFile& File : ChangelistFiles)
 		{
 			auto SamePath = [&File](const FString& Path) { return Path.Equals(File.Filename, ESearchCase::IgnoreCase); };
-			const bool bTouched = Session.Files.ContainsByPredicate(SamePath)
-				|| Session.FilesChangedDuring.ContainsByPredicate(SamePath)
+			const bool bEdited = Session.Files.ContainsByPredicate(SamePath)
+				|| (Session.bManual && Session.FilesChangedDuring.ContainsByPredicate(SamePath))
 				|| (!File.PackageName.IsEmpty() && AssetPackages.Contains(File.PackageName))
 				|| (!File.LevelPackageName.IsEmpty() && AssetPackages.Contains(File.LevelPackageName))
 				|| (Session.bManual && !File.PackageName.IsEmpty() && Saved.Contains(File.PackageName));
-			Described.TouchedChangelistFiles += bTouched ? 1 : 0;
+			Described.EditedChangelistFiles += bEdited ? 1 : 0;
+			Described.TouchedChangelistFiles += bEdited || Session.FilesChangedDuring.ContainsByPredicate(SamePath) ? 1 : 0;
 		}
 		return Described;
 	}
@@ -754,6 +759,7 @@ namespace AIActivityPrivate
 void FAIActivityLog::Initialize()
 {
 	PackageSavedHandle = UPackage::PackageSavedWithContextEvent.AddSP(this, &FAIActivityLog::HandlePackageSaved);
+	ObjectTransactedHandle = FCoreUObjectDelegates::OnObjectTransacted.AddSP(this, &FAIActivityLog::HandleObjectTransacted);
 	if (GEditor)
 	{
 		if (UTransBuffer* Buffer = Cast<UTransBuffer>(GEditor->Trans))
@@ -767,22 +773,84 @@ void FAIActivityLog::Initialize()
 void FAIActivityLog::Shutdown()
 {
 	UPackage::PackageSavedWithContextEvent.Remove(PackageSavedHandle);
+	FCoreUObjectDelegates::OnObjectTransacted.Remove(ObjectTransactedHandle);
 	if (UTransBuffer* Buffer = TransBuffer.Get())
 	{
 		Buffer->OnTransactionStateChanged().Remove(TransactionHandle);
 	}
 }
 
+void FAIActivityLog::HandleObjectTransacted(UObject* Object, const FTransactionObjectEvent& Event)
+{
+	// Sent for each changed object while a transaction is being finalized, right before TransactionFinalized.
+	if (!Object || Event.GetEventType() != ETransactionObjectEventType::Finalized)
+	{
+		return;
+	}
+	const UPackage* Package = Object->GetPackage();
+	if (Package && Package != GetTransientPackage() && !Package->HasAnyPackageFlags(PKG_PlayInEditor))
+	{
+		TransactedPackages.Add(Package->GetFName());
+	}
+}
+
+TMap<FString, int32> FAIActivityLog::GetPackageEdits(const FString& PackageName) const
+{
+	TMap<FString, int32> Result;
+	const FName Name(*PackageName);
+	for (const FPackageEdit& Edit : PackageEdits)
+	{
+		if (!Edit.bUndone && Edit.PackageName == Name)
+		{
+			++Result.FindOrAdd(Edit.Title);
+		}
+	}
+	return Result;
+}
+
+void FAIActivityLog::ForgetPackageEdits(const FString& PackageName)
+{
+	const FName Name(*PackageName);
+	PackageEdits.RemoveAll([Name](const FPackageEdit& Edit) { return Edit.PackageName == Name; });
+}
+
 void FAIActivityLog::HandleTransactionStateChanged(const FTransactionContext& Context, ETransactionStateEventType State)
 {
+	if (State == ETransactionStateEventType::TransactionStarted || State == ETransactionStateEventType::TransactionCanceled)
+	{
+		TransactedPackages.Reset();
+		return;
+	}
+	if (State == ETransactionStateEventType::UndoRedoFinalized)
+	{
+		// The same event for both: an undone edit can only be redone, and the other way around.
+		for (FPackageEdit& Edit : PackageEdits)
+		{
+			if (Edit.TransactionId == Context.TransactionId)
+			{
+				Edit.bUndone = !Edit.bUndone;
+			}
+		}
+		return;
+	}
 	if (State != ETransactionStateEventType::TransactionFinalized)
 	{
 		return;
 	}
+	const TSet<FName> ChangedPackages = MoveTemp(TransactedPackages);
+	TransactedPackages.Reset();
 	const FString Title = Context.Title.ToString();
 	if (AIActivityPrivate::IsNoisyTransaction(Title))
 	{
 		return;
+	}
+	for (const FName ChangedPackage : ChangedPackages)
+	{
+		PackageEdits.Add({ Context.TransactionId, ChangedPackage, Title, false });
+	}
+	if (PackageEdits.Num() > AIActivityPrivate::MaxPackageEdits)
+	{
+		PackageEdits.RemoveAt(0, PackageEdits.Num() - AIActivityPrivate::MaxPackageEdits);
 	}
 	Transactions.Add({ FDateTime::UtcNow(), Title });
 	if (Transactions.Num() > AIActivityPrivate::MaxEvents)
@@ -1063,6 +1131,32 @@ namespace AIActivity
 		}
 		Notes.Sort([](const FAISession& A, const FAISession& B) { return A.EndUtc > B.EndUtc; });
 		return Notes;
+	}
+
+	TArray<FString> DescribeSessionsTouching(const TArray<FChangelistFile>& ChangelistFiles, const TArray<FAISession>& Sessions, const FAIActivityLog& Log)
+	{
+		using namespace AIActivityPrivate;
+		TArray<FDescribedSession> Described;
+		for (const FAISession& Session : Sessions)
+		{
+			FDescribedSession Item = DescribeSession(Session, ChangelistFiles, Log);
+			if (Item.EditedChangelistFiles > 0)
+			{
+				Described.Add(MoveTemp(Item));
+			}
+		}
+		Described.StableSort([](const FDescribedSession& A, const FDescribedSession& B)
+		{
+			return A.EditedChangelistFiles != B.EditedChangelistFiles
+				? A.EditedChangelistFiles > B.EditedChangelistFiles
+				: A.Session->EndUtc > B.Session->EndUtc;
+		});
+		TArray<FString> Result;
+		for (const FDescribedSession& Item : Described)
+		{
+			Result.Add(FormatInsert(Item));
+		}
+		return Result;
 	}
 
 	TArray<FChangelistSuggestion> BuildSuggestions(const TArray<FChangelistFile>& ChangelistFiles, const TArray<FAISession>& Sessions, const FAIActivityLog& Log)

@@ -6,6 +6,7 @@
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+class FTransactionObjectEvent;
 class UPackage;
 class UTransBuffer;
 
@@ -60,7 +61,13 @@ public:
 	/** Editor edits (by transaction title, with counts) and saved packages between two times. */
 	void Describe(const FDateTime& StartUtc, const FDateTime& EndUtc, TMap<FString, int32>& OutEdits, TArray<FString>& OutSavedPackages) const;
 
+	/** The edits made to a package since the editor started, by transaction title. Undone edits don't count. */
+	TMap<FString, int32> GetPackageEdits(const FString& PackageName) const;
+	/** Once a package is submitted or reverted, its edits aren't part of the next change. */
+	void ForgetPackageEdits(const FString& PackageName);
+
 private:
+	void HandleObjectTransacted(UObject* Object, const FTransactionObjectEvent& Event);
 	void HandleTransactionStateChanged(const FTransactionContext& Context, ETransactionStateEventType State);
 	void HandlePackageSaved(const FString& PackageFilename, UPackage* Package, FObjectPostSaveContext SaveContext);
 
@@ -72,12 +79,24 @@ private:
 	TArray<FEvent> Transactions;
 	TArray<FEvent> Saves;
 
+	struct FPackageEdit
+	{
+		FGuid TransactionId;
+		FName PackageName;
+		FString Title;
+		bool bUndone = false;
+	};
+	TArray<FPackageEdit> PackageEdits;
+	/** The packages changed by the transaction being finalized. */
+	TSet<FName> TransactedPackages;
+
 	TArray<FAISession> ManualSessions;
 	FAISession ActiveManualSession;
 	bool bManualSessionActive = false;
 
 	TWeakObjectPtr<UTransBuffer> TransBuffer;
 	FDelegateHandle TransactionHandle;
+	FDelegateHandle ObjectTransactedHandle;
 	FDelegateHandle PackageSavedHandle;
 };
 
@@ -123,6 +142,12 @@ namespace AIActivity
 
 	/** The notes of the last Days days. */
 	TArray<FAISession> ReadNotes(int32 Days);
+
+	/**
+	 * What AI Changes would insert for each session that worked on any of the files, the one with the most files first.
+	 * Files that merely changed on disk while a session ran don't count: they may be the user's own edits.
+	 */
+	TArray<FString> DescribeSessionsTouching(const TArray<FChangelistFile>& ChangelistFiles, const TArray<FAISession>& Sessions, const FAIActivityLog& Log);
 
 	/**
 	 * Entries for the AI Changes button. Sessions that touched any of ChangelistFiles come first, under

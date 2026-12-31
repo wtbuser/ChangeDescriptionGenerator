@@ -239,6 +239,13 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "AI Changes")
 	FString AIInsertFormat = TEXT("AI-assisted ({agent}): {title} ");
+
+	/**
+	 * Let the Auto button add a line (in the format above) for the AI sessions that worked on the files. Turn off when
+	 * prompts shouldn't end up in descriptions unless someone picks them under AI Changes.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "AI Changes")
+	bool bAutoIncludeAISessions = true;
 };
 
 /**
