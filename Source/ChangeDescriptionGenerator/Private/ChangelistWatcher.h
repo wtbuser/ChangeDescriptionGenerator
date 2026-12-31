@@ -35,7 +35,7 @@ public:
 	void OpenEditDescriptionWindow(const FString& ChangelistName = FString());
 
 	/** Opens the window listing the files a changelist references that wouldn't be submitted with it. */
-	void OpenDependenciesWindow();
+	void OpenDependenciesWindow(const FString& ChangelistName = FString());
 
 	/** The changelist used last (moved to, created, or edited), which the Edit window opens on. */
 	const FString& GetLastChangelistName() const { return LastTargetName; }

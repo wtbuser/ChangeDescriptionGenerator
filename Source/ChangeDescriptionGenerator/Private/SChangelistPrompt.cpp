@@ -9,12 +9,14 @@
 #include "Framework/Docking/TabManager.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
@@ -144,6 +146,73 @@ void SChangelistPrompt::Construct(const FArguments& InArgs)
 			]
 		];
 		RebuildTree();
+
+		// What the checked files reference that wouldn't be submitted with them: previewed, and moved along when checked.
+		Content->AddSlot()
+		.AutoHeight()
+		.Padding(0.f, 0.f, 0.f, 8.f)
+		[
+			SNew(SVerticalBox)
+			.Visibility_Lambda([this]() { return FileItems.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.f)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text(this, &SChangelistPrompt::GetDependencyHeaderText)
+					.ColorAndOpacity(this, &SChangelistPrompt::GetDependencyHeaderColor)
+					.AutoWrapText(true)
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(8.f, 0.f, 0.f, 0.f)
+				[
+					SNew(SHyperlink)
+					.Text_Lambda([this]() { return bDependenciesChecked ? LOCTEXT("DependenciesCheckAgain", "Check Again") : LOCTEXT("DependenciesCheckNow", "Check Dependencies"); })
+					.ToolTipText(LOCTEXT("DependenciesCheckTooltip", "Look for assets the checked files reference that wouldn't be submitted with them: not in source control yet, or marked for add in another changelist."))
+					.OnNavigate(this, &SChangelistPrompt::CheckDependencies)
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(8.f, 0.f, 0.f, 0.f)
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("OpenGatherDependencies", "Gather Missing Dependencies..."))
+					.ToolTipText(LOCTEXT("OpenGatherDependenciesTooltip", "Open the full Missing Dependencies window for a changelist: everything it references, the files already in it included, that wouldn't be submitted with it."))
+					.OnClicked_Lambda([this]()
+					{
+						const FString Preferred = Target == ETarget::Existing && SelectedChangelist.IsValid() ? SelectedChangelist->Name : FString();
+						FChangeDescriptionGeneratorModule::Get().OpenDependenciesWindow(Preferred);
+						return FReply::Handled();
+					})
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.f, 4.f, 0.f, 0.f)
+			[
+				SNew(SBox)
+				.MaxDesiredHeight(130.f)
+				.Visibility_Lambda([this]() { return DependencyItems.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+				[
+					SNew(SBorder)
+					.BorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
+					.Padding(2.f)
+					[
+						SAssignNew(DependencyList, SListView<FDependencyItemPtr>)
+						.ListItemsSource(&DependencyItems)
+						.OnGenerateRow(this, &SChangelistPrompt::GenerateDependencyRow)
+						.SelectionMode(ESelectionMode::None)
+					]
+				]
+			]
+		];
 	}
 
 	if (bSorting)
@@ -378,6 +447,12 @@ void SChangelistPrompt::Construct(const FArguments& InArgs)
 		]
 	];
 
+	if (!bEditing && FileItems.Num() > 0 && GetDefault<UChangeDescriptionGeneratorSettings>()->bCheckDependenciesAfterMove)
+	{
+		// After the first frame, so the window shows right away.
+		RegisterActiveTimer(0.f, FWidgetActiveTimerDelegate::CreateSP(this, &SChangelistPrompt::HandleDependencyTimer));
+	}
+
 	if (bEditing && EditMode == EEditMode::AddTo && DescriptionEditor.IsValid())
 	{
 		// Check the description as it will be once the addition is appended.
@@ -475,6 +550,7 @@ void SChangelistPrompt::AddFiles(const TArray<FChangelistFile>& Files, bool bChe
 		}
 	}
 	RebuildTree();
+	bDependenciesStale = bDependenciesChecked;
 }
 
 void SChangelistPrompt::RebuildTree()
@@ -559,6 +635,7 @@ void SChangelistPrompt::SetChangelists(const TArray<FPendingChangelistInfo>& Cha
 {
 	const FString SelectedName = SelectedChangelist.IsValid() ? SelectedChangelist->Name : FString();
 
+	AllChangelists = Changelists;
 	ChangelistOptions.Reset();
 	SelectedChangelist.Reset();
 	for (const FPendingChangelistInfo& Info : Changelists)
@@ -857,17 +934,22 @@ FText SChangelistPrompt::GetConfirmText() const
 	{
 		return EditMode == EEditMode::AddTo ? LOCTEXT("AddToDescription", "Add to Description") : LOCTEXT("SaveDescription", "Save Description");
 	}
+	FText Text;
 	switch (Target)
 	{
 	case ETarget::Existing:
-		return SelectedChangelist.IsValid()
+		Text = SelectedChangelist.IsValid()
 			? FText::Format(LOCTEXT("MoveToExisting", "Move to {0}"), FText::FromString(SelectedChangelist->Name))
 			: LOCTEXT("Move", "Move");
+		break;
 	case ETarget::Leave:
 		return LOCTEXT("Leave", "Leave in Default");
 	default:
-		return GetCheckedFiles().Num() > 0 ? LOCTEXT("CreateAndMove", "Create and Move") : LOCTEXT("Create", "Create");
+		Text = GetCheckedFiles().Num() > 0 ? LOCTEXT("CreateAndMove", "Create and Move") : LOCTEXT("Create", "Create");
+		break;
 	}
+	const int32 Dependencies = GetCheckedDependencies().Num();
+	return Dependencies > 0 ? FText::Format(LOCTEXT("ConfirmWithDependencies", "{0} (+{1} needed)"), Text, FText::AsNumber(Dependencies)) : Text;
 }
 
 bool SChangelistPrompt::CanConfirm() const
@@ -968,6 +1050,22 @@ FReply SChangelistPrompt::OnConfirm()
 		Result.TargetDescription = Description;
 	}
 
+	// The referenced files checked in the dependency preview go along.
+	const TArray<FMissingDependency> Dependencies = GetCheckedDependencies();
+	if (Dependencies.Num() > 0 && Result.Target.IsValid())
+	{
+		FText DependencyError;
+		const bool bPulled = ChangeDescriptionGenerator::PullDependencies(Result.Target, Dependencies, DependencyError);
+		FNotificationInfo Info(bPulled
+			? FText::Format(LOCTEXT("DependenciesMovedAlong", "{0} referenced {0}|plural(one=file,other=files) added to changelist {1}"), FText::AsNumber(Dependencies.Num()), FText::FromString(Result.TargetName))
+			: FText::Format(LOCTEXT("DependenciesNotMoved", "The files were moved, but the referenced files could not be: {0}"), DependencyError));
+		Info.ExpireDuration = bPulled ? 4.f : 8.f;
+		if (TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Notification->SetCompletionState(bPulled ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
+		}
+	}
+
 	Result.bMoved = true;
 	Result.bSticky = bSticky && Mode == EChangelistPromptMode::SortFiles;
 	Finish(Result, true);
@@ -1042,6 +1140,143 @@ FString SChangelistPrompt::AppendDescription(const FString& Current, const FStri
 FString SChangelistPrompt::GetSelectedDescription() const
 {
 	return SelectedChangelist.IsValid() ? SelectedChangelist->Description : FString();
+}
+
+EActiveTimerReturnType SChangelistPrompt::HandleDependencyTimer(double CurrentTime, float DeltaTime)
+{
+	CheckDependencies();
+	return EActiveTimerReturnType::Stop;
+}
+
+void SChangelistPrompt::CheckDependencies()
+{
+	TArray<FChangelistFile> Files = GetCheckedFiles();
+	// Into an existing changelist: what is already there is fine. Into a new one: only the moved files count.
+	const FString TargetName = Mode == EChangelistPromptMode::SortFiles && Target == ETarget::Existing && SelectedChangelist.IsValid()
+		? SelectedChangelist->Name
+		: FString();
+
+	TArray<FMissingDependency> Found;
+	if (Files.Num() > 0)
+	{
+		Found = ChangeDescriptionGenerator::FindMissingDependencies(Files, TargetName, AllChangelists, true,
+			GetDefault<UChangeDescriptionGeneratorSettings>()->bIncludeSoftReferences);
+	}
+
+	DependencyItems.Reset();
+	for (const FMissingDependency& Dependency : Found)
+	{
+		TSharedRef<FDependencyItem> Item = MakeShared<FDependencyItem>();
+		Item->Dependency = Dependency;
+		Item->bChecked = Dependency.bRequired;
+		DependencyItems.Add(Item);
+	}
+	bDependenciesChecked = true;
+	bDependenciesStale = false;
+	if (DependencyList.IsValid())
+	{
+		DependencyList->RequestListRefresh();
+	}
+}
+
+TSharedRef<ITableRow> SChangelistPrompt::GenerateDependencyRow(FDependencyItemPtr Item, const TSharedRef<STableViewBase>& OwnerTable)
+{
+	const FMissingDependency& Dependency = Item->Dependency;
+	FString ReferencedBy = Dependency.ReferencedBy.IsEmpty() ? FString() : FString::Printf(TEXT("referenced by %s"), *Dependency.ReferencedBy);
+	if (Dependency.bSoftReference)
+	{
+		ReferencedBy += TEXT(" (soft reference)");
+	}
+	const FLinearColor LocationColor = Dependency.Problem == EDependencyProblem::NotInSourceControl
+		? FLinearColor(0.95f, 0.55f, 0.30f)
+		: Dependency.bRequired ? FLinearColor(1.f, 0.78f, 0.3f) : FLinearColor(0.6f, 0.6f, 0.6f);
+
+	return SNew(STableRow<FDependencyItemPtr>, OwnerTable)
+	[
+		SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(2.f, 0.f)
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([Item]() { return Item->bChecked ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			.OnCheckStateChanged_Lambda([Item](ECheckBoxState State) { Item->bChecked = State == ECheckBoxState::Checked; })
+		]
+		+ SHorizontalBox::Slot()
+		.FillWidth(0.5f)
+		.VAlign(VAlign_Center)
+		.Padding(4.f, 0.f)
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(Dependency.File.GetListName(true)))
+			.ToolTipText(FText::FromString(ReferencedBy + TEXT("\n") + Dependency.File.PackageName + TEXT("\n") + Dependency.File.Filename))
+		]
+		+ SHorizontalBox::Slot()
+		.FillWidth(0.5f)
+		.VAlign(VAlign_Center)
+		.Padding(4.f, 0.f)
+		[
+			SNew(STextBlock)
+			.Text(Dependency.GetLocationText())
+			.ColorAndOpacity(LocationColor)
+		]
+	];
+}
+
+int32 SChangelistPrompt::GetRequiredDependencyCount() const
+{
+	int32 Required = 0;
+	for (const FDependencyItemPtr& Item : DependencyItems)
+	{
+		Required += Item->Dependency.bRequired ? 1 : 0;
+	}
+	return Required;
+}
+
+FText SChangelistPrompt::GetDependencyHeaderText() const
+{
+	if (!bDependenciesChecked)
+	{
+		return GetDefault<UChangeDescriptionGeneratorSettings>()->bCheckDependenciesAfterMove
+			? LOCTEXT("DependenciesChecking", "Checking what these files reference...")
+			: LOCTEXT("DependenciesNotChecked", "Check whether these files reference assets that wouldn't be submitted with them.");
+	}
+	if (bDependenciesStale)
+	{
+		return LOCTEXT("DependenciesStale", "Files were added since the last check: check again.");
+	}
+	const int32 Required = GetRequiredDependencyCount();
+	if (DependencyItems.Num() == 0)
+	{
+		return LOCTEXT("DependenciesAllGood", "Everything the checked files reference is in source control or moving with them.");
+	}
+	if (Required == 0)
+	{
+		return LOCTEXT("DependenciesOptional", "These referenced files have changes elsewhere. Check any to move them along:");
+	}
+	return FText::Format(LOCTEXT("DependenciesNeeded", "The checked files reference {0} {0}|plural(one=file,other=files) that wouldn't be submitted with them, so submitting would fail. Checked ones move along:"),
+		FText::AsNumber(Required));
+}
+
+FSlateColor SChangelistPrompt::GetDependencyHeaderColor() const
+{
+	return bDependenciesChecked && !bDependenciesStale && GetRequiredDependencyCount() > 0
+		? FSlateColor(FLinearColor(1.f, 0.72f, 0.2f))
+		: FSlateColor::UseSubduedForeground();
+}
+
+TArray<FMissingDependency> SChangelistPrompt::GetCheckedDependencies() const
+{
+	TArray<FMissingDependency> Checked;
+	for (const FDependencyItemPtr& Item : DependencyItems)
+	{
+		if (Item->bChecked)
+		{
+			Checked.Add(Item->Dependency);
+		}
+	}
+	return Checked;
 }
 
 void SChangelistPrompt::SetAllChecked(bool bChecked)

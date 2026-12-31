@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "ChangeDescriptionGeneratorTypes.h"
+#include "ChangelistDependencies.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Views/STreeView.h"
@@ -96,6 +97,22 @@ private:
 	using FFileItemPtr = TSharedPtr<FFileItem>;
 	using FChangelistPtr = TSharedPtr<FPendingChangelistInfo>;
 
+	/** A file the checked files reference that wouldn't be submitted with them, offered to move along. */
+	struct FDependencyItem
+	{
+		FMissingDependency Dependency;
+		bool bChecked = true;
+	};
+	using FDependencyItemPtr = TSharedPtr<FDependencyItem>;
+
+	void CheckDependencies();
+	EActiveTimerReturnType HandleDependencyTimer(double CurrentTime, float DeltaTime);
+	TSharedRef<ITableRow> GenerateDependencyRow(FDependencyItemPtr Item, const TSharedRef<STableViewBase>& OwnerTable);
+	FText GetDependencyHeaderText() const;
+	FSlateColor GetDependencyHeaderColor() const;
+	TArray<FMissingDependency> GetCheckedDependencies() const;
+	int32 GetRequiredDependencyCount() const;
+
 	void RebuildTree();
 	TSharedRef<ITableRow> GenerateFileRow(FFileItemPtr Item, const TSharedRef<STableViewBase>& OwnerTable);
 	void GetFileChildren(FFileItemPtr Item, TArray<FFileItemPtr>& OutChildren);
@@ -140,6 +157,14 @@ private:
 	TSharedPtr<STreeView<FFileItemPtr>> FileTree;
 
 	TArray<FChangelistPtr> ChangelistOptions;
+	/** Every pending changelist, the default one included, to say where referenced files are. */
+	TArray<FPendingChangelistInfo> AllChangelists;
+
+	TArray<FDependencyItemPtr> DependencyItems;
+	TSharedPtr<SListView<FDependencyItemPtr>> DependencyList;
+	bool bDependenciesChecked = false;
+	/** Files were added since the last check. */
+	bool bDependenciesStale = false;
 	FChangelistPtr SelectedChangelist;
 	TSharedPtr<SComboBox<FChangelistPtr>> ChangelistCombo;
 	TSharedPtr<SChangelistDescriptionEditor> DescriptionEditor;

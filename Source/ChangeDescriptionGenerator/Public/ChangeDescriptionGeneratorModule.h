@@ -33,8 +33,10 @@ public:
 	/** Opens the window to rewrite the description of a pending changelist with the smart buttons. */
 	void OpenEditDescriptionWindow();
 
-	/** Opens the window listing the files a changelist references that wouldn't be submitted with it. */
-	void OpenDependenciesWindow();
+	/** Opens the window listing the files a changelist references that wouldn't be submitted with it: on ChangelistName, else the one used last. */
+	void OpenDependenciesWindow(const FString& ChangelistName = FString());
+	/** For the menus and shortcut (delegates can't use the default argument). */
+	void OpenDependenciesWindowForLast() { OpenDependenciesWindow(); }
 
 	FChangelistSuggestions& GetSuggestions() const { return *Suggestions; }
 	TSharedRef<FBrowserTaskScanner> GetBrowserScanner() const { return BrowserScanner.ToSharedRef(); }

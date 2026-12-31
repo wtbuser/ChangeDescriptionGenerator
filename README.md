@@ -103,6 +103,11 @@ menu of the **View Changelists** window. Pick a changelist and it lists every pr
 Each row shows the file (actors with their label), which asset of the changelist references it, and where it is now,
 so you can see what is being pulled in before anything changes. Engine and engine-plugin content is skipped.
 
+**In the Which changelist? / New Changelist window**, under the file list, a preview shows what the checked files
+reference that wouldn't be submitted with them (it runs when the window opens; *Check Again* after changing the
+selection). Checked ones move along when you confirm: the button then reads e.g. *Create and Move (+2 needed)*.
+**Gather Missing Dependencies...** next to it opens the full window, for any changelist.
+
 It also runs on its own:
 
 - **After the Change Description Generator window moves files** (or creates a changelist): if the changelist now

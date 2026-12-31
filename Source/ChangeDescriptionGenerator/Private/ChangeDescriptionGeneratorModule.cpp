@@ -69,7 +69,7 @@ void FChangeDescriptionGeneratorModule::RegisterCommands()
 	CommandList->MapAction(Commands.EditDescription, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute);
 	CommandList->MapAction(Commands.NewChangelist, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenNewChangelistWindow), CanExecute);
 	CommandList->MapAction(Commands.SortDefault, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenSortDefaultChangelistWindow), CanExecute);
-	CommandList->MapAction(Commands.GatherDependencies, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute);
+	CommandList->MapAction(Commands.GatherDependencies, FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindowForLast), CanExecute);
 }
 
 void FChangeDescriptionGeneratorModule::UnregisterCommands()
@@ -137,11 +137,11 @@ void FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow()
 	}
 }
 
-void FChangeDescriptionGeneratorModule::OpenDependenciesWindow()
+void FChangeDescriptionGeneratorModule::OpenDependenciesWindow(const FString& ChangelistName)
 {
 	if (Watcher)
 	{
-		Watcher->OpenDependenciesWindow();
+		Watcher->OpenDependenciesWindow(ChangelistName);
 	}
 }
 
@@ -180,7 +180,7 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 			Section.AddMenuEntry("ChangeDescriptionGeneratorEdit", Commands.EditDescription->GetLabel(), Commands.EditDescription->GetDescription(), Icon,
 				FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenEditDescriptionWindow), CanExecute));
 			Section.AddMenuEntry("ChangeDescriptionGeneratorDependencies", Commands.GatherDependencies->GetLabel(), Commands.GatherDependencies->GetDescription(), Icon,
-				FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute));
+				FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindowForLast), CanExecute));
 		}
 
 		// For AI tools whose work can't be read from their logs (ChatGPT, claude.ai in a browser...).
@@ -284,7 +284,7 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 			LOCTEXT("GatherDependenciesContext", "Gather Missing Dependencies..."),
 			LOCTEXT("GatherDependenciesContextTooltip", "Pull in the assets a changelist references that wouldn't be submitted with it."),
 			Icon,
-			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindow), CanExecute));
+			FUIAction(FExecuteAction::CreateRaw(this, &FChangeDescriptionGeneratorModule::OpenDependenciesWindowForLast), CanExecute));
 	}
 
 	// The source control (revision control) menu in the status bar.

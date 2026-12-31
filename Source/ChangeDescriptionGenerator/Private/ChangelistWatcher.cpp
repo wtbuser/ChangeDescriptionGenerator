@@ -354,8 +354,12 @@ void FChangelistWatcher::ShowDependenciesWindow(const FString& ChangelistName, c
 		})));
 }
 
-void FChangelistWatcher::OpenDependenciesWindow()
+void FChangelistWatcher::OpenDependenciesWindow(const FString& ChangelistName)
 {
+	if (!ChangelistName.IsEmpty())
+	{
+		LastTargetName = ChangelistName;
+	}
 	if (!ChangeDescriptionGenerator::IsChangelistProviderReady())
 	{
 		ShowToast(LOCTEXT("NoChangelistProvider", "Connect to a source control provider that uses changelists (e.g. Perforce) first."), false);
