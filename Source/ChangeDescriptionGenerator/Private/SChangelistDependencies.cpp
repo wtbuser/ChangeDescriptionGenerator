@@ -304,7 +304,7 @@ FText SChangelistDependencies::GetHeaderText() const
 	}
 	if (!bChecked)
 	{
-		return LOCTEXT("DependenciesChecking", "Checking...");
+		return LOCTEXT("DependenciesWindowChecking", "Checking...");
 	}
 	int32 Required = 0;
 	for (const FItemPtr& Item : Items)

@@ -227,7 +227,7 @@ void FChangeDescriptionGeneratorModule::RegisterMenus()
 			"ChangeDescriptionGeneratorStopAutoSort",
 			TAttribute<FText>::CreateLambda([this]()
 			{
-				return FText::Format(LOCTEXT("StopAutoSort", "Stop Auto-Sorting to {0}"),
+				return FText::Format(LOCTEXT("StopAutoSortMenu", "Stop Auto-Sorting to {0}"),
 					FText::FromString(Watcher ? Watcher->GetAutoSortTargetName() : FString()));
 			}),
 			LOCTEXT("StopAutoSortTooltip", "Ask again where new files go, instead of moving them to the auto-sort changelist."),
